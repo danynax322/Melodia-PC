@@ -1,0 +1,67 @@
+* {
+    font-family: "{{FONT_FAMILY}}", sans-serif;
+    color: #eceff4;
+}
+QWidget#rightEdgeControlBar {
+    background-color: rgba(46, 52, 64, 225);
+    border-left: 1px solid {{ACCENT_COLOR}};
+    border-radius: 10px;
+}
+QPushButton {
+    background-color: #3b4252;
+    border: 1px solid #4c566a;
+    border-radius: 7px;
+    padding: 7px 14px;
+}
+QPushButton#serviceTabBtn:checked, QPushButton#mergeLibraryToggleBtn:checked, QPushButton#accentPrimaryBtn {
+    background-color: {{ACCENT_COLOR}};
+    color: #2e3440;
+    font-weight: bold;
+}
+QListWidget {
+    background-color: rgba(46, 52, 64, 185);
+    border: 1px solid #4c566a;
+    border-radius: 8px;
+}
+QListWidget::item:selected {
+    background-color: {{ACCENT_COLOR}};
+    color: #2e3440;
+}
+QWidget#settingsModalCard {
+    background-color: #2e3440;
+    border: 1.5px solid {{ACCENT_COLOR}};
+    border-radius: 12px;
+}
+
+QWidget#trackRowCard {
+    background-color: rgba(59, 66, 82, 195);
+    border: 1px solid #4c566a;
+    border-radius: 8px;
+}
+QWidget#trackRowCard:hover {
+    background-color: #434c5e;
+    border: 1px solid {{ACCENT_COLOR}};
+}
+QToolButton#trackActionBtn {
+    background-color: #434c5e;
+    border: 1px solid #4c566a;
+    border-radius: 7px;
+}
+QToolButton#trackActionBtn:hover {
+    background-color: {{ACCENT_COLOR}};
+}
+QMenu {
+    background-color: #2e3440;
+    border: 1px solid {{ACCENT_COLOR}};
+    border-radius: 8px;
+    padding: 6px;
+}
+QMenu::item {
+    padding: 7px 18px;
+    border-radius: 5px;
+}
+QMenu::item:selected {
+    background-color: {{ACCENT_COLOR}};
+    color: #2e3440;
+    font-weight: bold;
+}

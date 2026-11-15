@@ -1,0 +1,58 @@
+{
+    "appearance": {
+        "preset_name": "Сакура",
+        "theme": "themes/cyberpunk_neon.qss",
+        "bg_color": "#1a1326",
+        "text_color": "#f3eaff",
+        "accent_color": "#ff8fb1",
+        "panel_opacity": 72,
+        "panel_radius": 14,
+        "font_family": "Segoe UI",
+        "wallpaper_path": "",
+        "window_opacity": 96,
+        "vignette_intensity": 35,
+        "glow_intensity": 65,
+        "border_opacity": 28,
+        "font_size_mode": 1,
+        "transparent_window_bg": false,
+        "window_width": 1372,
+        "window_height": 757
+    },
+    "audio_engine": {
+        "backend": "WASAPI_x64",
+        "volume": 650,
+        "eq_preset": "Flat",
+        "eq_preamp_db": 0,
+        "eq_bands_db": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+        ],
+        "custom_eq_presets": {},
+        "repeat_mode": 0,
+        "shuffle_enabled": false
+    },
+    "services": {
+        "yandex_token": "",
+        "spotify_client_id": "",
+        "spotify_client_secret": "",
+        "direct_stream_resolver": true
+    },
+    "integrations": {
+        "user_nickname": "Melodia Listener",
+        "user_status_text": "В потоке музыки • Melodia",
+        "user_avatar_path": "",
+        "discord_rpc_enabled": true,
+        "discord_client_id": "1219384756102938475",
+        "close_to_tray": true,
+        "tray_notifications": true,
+        "auto_start_windows": false
+    }
+}
