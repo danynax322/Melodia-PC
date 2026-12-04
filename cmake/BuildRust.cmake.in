@@ -1,0 +1,9 @@
+set(ENV{CARGO_TARGET_DIR} [==[@RUST_TARGET_DIR@]==])
+# The separators belong in Cargo's environment and cannot appear in MSBuild XML.
+set(ENV{CARGO_ENCODED_RUSTFLAGS} [==[@CARGO_BUILD_FLAGS@]==])
+execute_process(
+    COMMAND [==[@CARGO_EXECUTABLE@]==] build --release --locked @CARGO_OFFLINE_FLAG@
+            --manifest-path [==[@CMAKE_SOURCE_DIR@/rust_audio_engine/Cargo.toml]==]
+    WORKING_DIRECTORY [==[@CMAKE_SOURCE_DIR@/rust_audio_engine]==]
+    COMMAND_ERROR_IS_FATAL ANY
+)

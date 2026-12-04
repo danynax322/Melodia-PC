@@ -99,14 +99,13 @@ else()
             "${RUST_FLAG_SEPARATOR}--remap-path-prefix=${CMAKE_SOURCE_DIR}=/melodia")
     endif()
 
+    set(RUST_BUILD_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/BuildRust.cmake")
+    configure_file(cmake/BuildRust.cmake.in "${RUST_BUILD_SCRIPT}" @ONLY)
     add_custom_command(
         OUTPUT "${RUST_STATIC_LIB}"
-        COMMAND ${CMAKE_COMMAND} -E env "CARGO_TARGET_DIR=${RUST_TARGET_DIR}"
-                "CARGO_ENCODED_RUSTFLAGS=${CARGO_BUILD_FLAGS}"
-                ${CARGO_EXECUTABLE} build --release --locked ${CARGO_OFFLINE_FLAG}
-                --manifest-path "${CMAKE_SOURCE_DIR}/rust_audio_engine/Cargo.toml"
-        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/rust_audio_engine"
-        DEPENDS "${CMAKE_SOURCE_DIR}/rust_audio_engine/src/lib.rs"
+        COMMAND ${CMAKE_COMMAND} -P "${RUST_BUILD_SCRIPT}"
+        DEPENDS "${RUST_BUILD_SCRIPT}"
+                "${CMAKE_SOURCE_DIR}/rust_audio_engine/src/lib.rs"
                 "${CMAKE_SOURCE_DIR}/rust_audio_engine/Cargo.toml"
                 "${CMAKE_SOURCE_DIR}/rust_audio_engine/Cargo.lock"
                 "${CMAKE_SOURCE_DIR}/.cargo/config.toml"
