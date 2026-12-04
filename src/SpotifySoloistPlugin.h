@@ -55,6 +55,8 @@ private:
 
     Exchange m_exchange;
     QTimer m_timer;
+    QElapsedTimer m_requestedTrackBuffering;
+    bool m_retriedBufferedPlay = false;
     QElapsedTimer m_pendingDeadline;
     QElapsedTimer m_snapshotRequest;
     QJsonArray m_commands;

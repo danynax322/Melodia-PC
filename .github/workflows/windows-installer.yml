@@ -42,6 +42,14 @@ jobs:
             if (!$app.HasExited) { $app.Kill() }
           }
           Get-FileHash $setup.FullName -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $($setup.Name)" } | Set-Content build/windows-msvc/SHA256SUMS.txt
+      - name: Verify the official Spotify Soloist downloader
+        shell: pwsh
+        env:
+          MELODIA_TEST_DOWNLOAD_SOLOIST: '1'
+          MELODIA_TEST_PYTHON: python
+        run: |
+          $env:PYTHONPATH = Join-Path $PWD python_services
+          ctest --test-dir build/windows-msvc -C Release -R spotify_soloist_session_contract --timeout 390 --output-on-failure
       - name: Encrypt installer for the release verifier
         shell: pwsh
         run: |

@@ -54,7 +54,9 @@ linuxdeploy --appdir "$appdir" --executable "$binary" --library "${layout[1]}/${
     --desktop-file "$project_dir/packaging/appimage/melodia.desktop" --icon-file "$stage/melodia.png" \
     --custom-apprun "$project_dir/packaging/appimage/AppRun" "${deploy_args[@]}" --plugin qt
 # linuxdeploy also collects input plugins installed on the host. Melodia does not use Virtual Keyboard.
-find "$appdir/usr" -depth \( -name 'libqtvirtualkeyboardplugin.so' -o -name 'libQt6VirtualKeyboard.so*' \) -delete
+find "$appdir/usr" -depth \( -name 'libqtvirtualkeyboardplugin.so' -o -name 'libQt6VirtualKeyboard.so*' \
+    -o -name 'libqpdf.so' -o -name 'libQt6Pdf.so*' \) -delete
+"$python" "$project_dir/packaging/bundle_notices.py" fedora "$appdir" "$(dirname "$binary")"
 linuxdeploy --appdir "$appdir" --output appimage
 package_version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$(dirname "$binary")/CMakeCache.txt")
 : "${package_version:?Missing CMake project version}"

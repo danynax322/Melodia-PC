@@ -84,6 +84,8 @@ void SpotifySoloistPlugin::play(const PlaybackTrackInfo& track, uint64_t request
     m_playDispatched = false;
     m_activationRequested = false;
     m_playAccepted = false;
+    m_requestedTrackBuffering.invalidate();
+    m_retriedBufferedPlay = false;
     m_pendingDeadline.start();
     dispatchPendingPlay();
 }
@@ -143,6 +145,7 @@ void SpotifySoloistPlugin::cancelRequest(uint64_t requestId) {
     m_pendingPlay = 0;
     m_playDispatched = false;
     m_playAccepted = false;
+    m_requestedTrackBuffering.invalidate();
     m_activationRequested = false;
     // A replacement may arrive before the next exchange with the transport.
     QJsonArray remaining;
@@ -195,7 +198,7 @@ void SpotifySoloistPlugin::exchangeEvents() {
     if (!m_transportHealthy) setConnected(false);
     for (const auto& event : result.value("events").toArray()) handleEvent(event.toObject());
 
-    const int timeout = m_pendingCommand == "play" ? 15000 : 8000;
+    const int timeout = m_pendingCommand == "play" ? (m_retriedBufferedPlay ? 23000 : 15000) : 8000;
     // A failed exchange can occur between a disconnect and the next auth_state.
     // Keep an explicit play pending until its original deadline across that gap.
     if (m_pendingPlay && m_pendingDeadline.elapsed() >= timeout) {
@@ -348,6 +351,20 @@ void SpotifySoloistPlugin::updatePlayback(const QJsonObject& event) {
     if (m_pendingPlay) {
         const bool matches = m_pendingCommand == "play" ? track.spotifyUri == m_requestedTrack.spotifyUri
             : track.spotifyUri != m_skipFromUri || (m_pendingCommand == "skip_prev" && m_state.positionMs <= 2000);
+        const bool waitingForAudio = m_pendingCommand == "play" && m_playAccepted &&
+            m_deviceActive && matches && status == "buffering" && reportedPosition == 0;
+        if (!waitingForAudio) {
+            m_requestedTrackBuffering.invalidate();
+        } else if (!m_retriedBufferedPlay) {
+            if (!m_requestedTrackBuffering.isValid()) m_requestedTrackBuffering.start();
+            if (m_requestedTrackBuffering.elapsed() >= 7000) {
+                // Acknowledgment only confirms dispatch. Retry once when the requested recording
+                // has stayed in the provider's buffering state without advancing.
+                m_retriedBufferedPlay = true;
+                m_playAccepted = false;
+                send("play", {{"uri", m_requestedTrack.spotifyUri}});
+            }
+        }
         if (m_playAccepted && m_state.isPlaying && !track.spotifyUri.isEmpty() && matches) {
             const auto requestId = m_pendingPlay;
             const bool skipped = m_pendingCommand != "play";

@@ -60,10 +60,12 @@ try:
 except ImportError:
     spotipy = None
 
+from download_tags import write_download_tags
+
 try:
-    import mutagen
+    from tinytag import TinyTag
 except ImportError:
-    mutagen = None
+    TinyTag = None
 
 
 class _LocalStreamRequestHandler(BaseHTTPRequestHandler):
@@ -2634,12 +2636,11 @@ class ServiceManager:
                         artist = "Local Audio"
                         title = os.path.splitext(file)[0]
 
-                        if mutagen is not None:
+                        if TinyTag is not None:
                             try:
-                                audio = mutagen.File(full_path, easy=True)
-                                if audio:
-                                    artist = ", ".join(audio.get("artist", [artist]))
-                                    title = ", ".join(audio.get("title", [title]))
+                                audio = TinyTag.get(full_path, duration=False)
+                                artist = audio.artist or artist
+                                title = audio.title or title
                             except Exception:
                                 pass
 
@@ -3064,26 +3065,15 @@ class ServiceManager:
                     if chunk:
                         f.write(chunk)
             resp.close()
+            try:
+                cover = str(track.get("cover_path", ""))
+                if (not cover or not os.path.exists(cover)) and track.get("cover_url"):
+                    cover = self._download_cover_cached(str(track["cover_url"]), "id3") or ""
+                write_download_tags(tmp_path, title, artist, str(track.get("genre", "Melodia Offline")),
+                                    cover if os.path.isfile(cover) else "")
+            except OSError:
+                pass
             os.replace(tmp_path, dest_path)
-            if mutagen is not None:
-                try:
-                    from mutagen.id3 import ID3, TIT2, TPE1, TALB, APIC, ID3NoHeaderError
-                    try:
-                        tags = ID3(dest_path)
-                    except ID3NoHeaderError:
-                        tags = ID3()
-                    tags.add(TIT2(encoding=3, text=title))
-                    tags.add(TPE1(encoding=3, text=artist))
-                    tags.add(TALB(encoding=3, text=str(track.get("genre", "Melodia Offline"))))
-                    cov_p = str(track.get("cover_path", ""))
-                    if (not cov_p or not os.path.exists(cov_p)) and track.get("cover_url"):
-                        cov_p = self._download_cover_cached(str(track["cover_url"]), "id3")
-                    if cov_p and os.path.exists(cov_p):
-                        with open(cov_p, "rb") as imf:
-                            tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=imf.read()))
-                    tags.save(dest_path, v2_version=3)
-                except Exception:
-                    pass
             self._invalidate_tab_cache("tab::Local")
             self.scan_local_directory(target_dir)
             return {"ok": True, "path": dest_path, "message": f"Скачано: {safe_name}"}

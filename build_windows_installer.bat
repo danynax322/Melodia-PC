@@ -14,5 +14,7 @@ if errorlevel 1 exit /b 1
 set "STAGE=%CD%\%BUILD_DIR%\installer-stage-%RANDOM%-%RANDOM%"
 python packaging\windows\stage_runtime.py "%BUILD_DIR%\Release" "%STAGE%"
 if errorlevel 1 exit /b 1
+python packaging\bundle_notices.py windows "%STAGE%" "%BUILD_DIR%\Release"
+if errorlevel 1 exit /b 1
 ISCC.exe "/DStageDir=%STAGE%" "/DMelodiaVersion=%MELODIA_INSTALLER_VERSION%" "/O%CD%\%BUILD_DIR%" packaging\windows\Melodia.iss
 exit /b %errorlevel%

@@ -14,6 +14,7 @@ private slots:
     void cancelsPlayBeforeLogin();
     void queriesAuthorizationAfterEachConnection();
     void retriesPendingPlayAfterFailedExchange();
+    void retriesAnAcknowledgedTrackStuckInBuffering();
     void adoptsExternallyStartedTrack();
     void advancesManagedQueueAfterSoloistAutoplay();
     void dropsStaleSnapshotsAndDoesNotAdvanceOnDisconnect();
@@ -146,6 +147,35 @@ void SoloistPluginTest::retriesPendingPlayAfterFailedExchange() {
     QCOMPARE(started.first().at(1).toULongLong(), quint64{2});
     QCOMPARE(failed.size(), 0);
     QCOMPARE(stopped.size(), 0);
+}
+
+void SoloistPluginTest::retriesAnAcknowledgedTrackStuckInBuffering() {
+    PlaybackTrackInfo track;
+    track.trackId = "0123456789012345678901";
+    const auto uri = "spotify:track:" + track.trackId;
+    QJsonArray events;
+    int playCommands = 0;
+    SpotifySoloistPlugin plugin([&](const QJsonArray& commands) {
+        for (const auto& command : commands) {
+            if (command.toObject().value("command").toString() != "play") continue;
+            ++playCommands;
+            events.append(QJsonObject{{"type", "command_result"}, {"command", "play"}});
+        }
+        if (playCommands) {
+            events.append(QJsonObject{{"type", "playback_state"},
+                {"status", playCommands == 1 ? "buffering" : "playing"},
+                {"item", QJsonObject{{"uri", uri}}}, {"is_active", true}});
+        }
+        return QJsonObject{{"ok", true}, {"events", std::exchange(events, QJsonArray{})}};
+    });
+    QSignalSpy started(&plugin, &IPlaybackPlugin::playbackStarted);
+    plugin.initialize({}, 1);
+    events.append(QJsonObject{{"type", "auth_state"}, {"logged_in", true}, {"is_active", true}});
+    QTRY_VERIFY(plugin.isAvailable());
+    plugin.play(track, 2);
+    QTRY_COMPARE_WITH_TIMEOUT(started.size(), 1, 9500);
+    QCOMPARE(playCommands, 2);
+    QCOMPARE(started.first().at(1).toULongLong(), quint64{2});
 }
 
 void SoloistPluginTest::adoptsExternallyStartedTrack() {
