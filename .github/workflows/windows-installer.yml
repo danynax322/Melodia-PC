@@ -24,36 +24,25 @@ jobs:
           }
           if (!(Test-Path (Join-Path $inno ISCC.exe))) { throw 'ISCC.exe was not found' }
           $inno >> $env:GITHUB_PATH
-      - name: Build and test Windows installer
+      - name: Build Windows installer
+        id: installer
         shell: cmd
+        env:
+          MELODIA_WINDOWS_DEFER_TESTS: '1'
         run: |
           call build_windows_installer.bat
-      - name: Install and launch preview
+      - name: Hash the installer
         shell: pwsh
         run: |
           $setup = Get-Item build/windows-msvc/Melodia-1.0.0-Windows-x64-Setup.exe
-          $dest = Join-Path $env:RUNNER_TEMP MelodiaInstalled
-          $install = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -Wait -PassThru
-          if ($install.ExitCode) { throw "Setup failed with exit code $($install.ExitCode)" }
-          $app = Start-Process (Join-Path $dest Melodia.exe) -ArgumentList '--preview-onboarding' -PassThru
-          try {
-            if (!$app.WaitForInputIdle(30000) -or $app.HasExited) { throw "Preview failed to initialize" }
-          } finally {
-            if (!$app.HasExited) { $app.Kill() }
-          }
           Get-FileHash $setup.FullName -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $($setup.Name)" } | Set-Content build/windows-msvc/SHA256SUMS.txt
-      - name: Verify the official Spotify Soloist downloader
-        shell: pwsh
-        env:
-          MELODIA_TEST_DOWNLOAD_SOLOIST: '1'
-          MELODIA_TEST_PYTHON: python
-        run: |
-          $env:PYTHONPATH = Join-Path $PWD python_services
-          ctest --test-dir build/windows-msvc -C Release -R spotify_soloist_session_contract --timeout 390 --output-on-failure
       - name: Encrypt installer for the release verifier
         shell: pwsh
         run: |
-          $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'
+          $openssl = @((Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'),
+                       (Join-Path $env:ProgramFiles 'Git/mingw64/bin/openssl.exe')) |
+              Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (!$openssl) { $openssl = (Get-Command openssl.exe -ErrorAction Stop).Source }
           & $openssl cms -encrypt -binary -aes-256-gcm -outform DER -in build/windows-msvc/Melodia-1.0.0-Windows-x64-Setup.exe -out build/windows-msvc/Melodia-Windows-verification.cms .github/melodia-ci-recipient.pem
           if ($LASTEXITCODE -ne 0) { throw 'Could not encrypt the verification installer' }
       - uses: actions/upload-artifact@v4
@@ -64,3 +53,42 @@ jobs:
           path: |
             build/windows-msvc/Melodia-Windows-verification.cms
             build/windows-msvc/SHA256SUMS.txt
+      - name: Install and launch preview
+        shell: pwsh
+        run: |
+          $setup = Get-Item build/windows-msvc/Melodia-1.0.0-Windows-x64-Setup.exe
+          $dest = Join-Path $env:RUNNER_TEMP MelodiaInstalled
+          $install = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -Wait -PassThru
+          if ($install.ExitCode) { throw "Setup failed with exit code $($install.ExitCode)" }
+          $app = Start-Process (Join-Path $dest Melodia.exe) -ArgumentList '--preview-onboarding' -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 250
+              $app.Refresh()
+              if ($app.HasExited) { throw "Preview exited with code $($app.ExitCode)" }
+            } until ($app.MainWindowHandle -ne 0 -or (Get-Date) -ge $deadline)
+            if (!$app.MainWindowHandle) { throw "Preview window did not appear" }
+            Write-Host "Onboarding preview opened: $($app.MainWindowTitle)"
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }
+      - name: Verify the official Spotify Soloist downloader
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        shell: pwsh
+        env:
+          MELODIA_TEST_DOWNLOAD_SOLOIST: '1'
+          MELODIA_TEST_PYTHON: python
+        run: |
+          $env:PYTHONPATH = Join-Path $PWD python_services
+          ctest --test-dir build/windows-msvc -C Release -R spotify_soloist_session_contract --timeout 390 --output-on-failure
+      - name: Run native contract tests
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          ctest --test-dir build/windows-msvc -C Release -E '^wave_navigation_contract$' --timeout 90 --output-on-failure
+      - name: Run the GUI navigation contract
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          ctest --test-dir build/windows-msvc -C Release -R '^wave_navigation_contract$' --timeout 120 --verbose

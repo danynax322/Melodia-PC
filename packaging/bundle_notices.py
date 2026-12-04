@@ -8,6 +8,12 @@ import sys
 import tomllib
 
 
+def copy_notice(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    target.chmod(0o644)
+
+
 def rust_notices(project: Path, destination: Path) -> None:
     cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
     registry = cargo / "registry" / "src"
@@ -25,8 +31,7 @@ def rust_notices(project: Path, destination: Path) -> None:
             for file in package.parent.iterdir():
                 if file.is_file() and file.name.upper().startswith(("LICENSE", "COPYING", "NOTICE", "COPYRIGHT")):
                     installed = destination / f"{name}-{version}" / file.name
-                    installed.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(file, installed)
+                    copy_notice(file, installed)
         lines.append(f"{name}\t{version}\t{license_id}\thttps://static.crates.io/crates/{name}/{name}-{version}.crate")
     destination.mkdir(parents=True, exist_ok=True)
     (destination / "sources.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -60,8 +65,7 @@ def fedora_notices(app_dir: Path, destination: Path) -> None:
         for file in map(Path, files.splitlines()):
             if file.is_file():
                 target = destination / name / file.relative_to(file.anchor)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(file, target)
+                copy_notice(file, target)
     if len(lines) == 1:
         raise ValueError("No Fedora runtime package notices were collected")
     (destination / "sources.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")

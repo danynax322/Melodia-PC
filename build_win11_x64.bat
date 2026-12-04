@@ -77,7 +77,7 @@ cmake -S . -B "%BUILD_DIR%" -A x64 ^
 
 if %errorlevel% neq 0 (
     echo [ERROR] CMake configuration failed!
-    pause
+    if not defined CI pause
     exit /b 1
 )
 
@@ -86,7 +86,7 @@ cmake --build "%BUILD_DIR%" --config Release --parallel
 
 if %errorlevel% neq 0 (
     echo [ERROR] Build failed!
-    pause
+    if not defined CI pause
     exit /b 1
 )
 
@@ -96,7 +96,10 @@ if not exist "%APP_DIR%\Melodia.exe" exit /b 1
 if errorlevel 1 exit /b 1
 
 set "PATH=%QT_DIR%\bin;%PATH%"
-ctest --test-dir "%BUILD_DIR%" -C Release --output-on-failure
-if errorlevel 1 exit /b 1
+if not defined MELODIA_WINDOWS_DEFER_TESTS (
+    ctest --test-dir "%BUILD_DIR%" -C Release --timeout 120 --output-on-failure
+    if errorlevel 1 exit /b 1
+)
+if defined GITHUB_PATH echo %QT_DIR%\bin>>"%GITHUB_PATH%"
 
 echo App: "%APP_DIR%\Melodia.exe"
