@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Melodia
+Exec=Melodia
+Icon=melodia
+Categories=AudioVideo;Audio;Player;
+Terminal=false

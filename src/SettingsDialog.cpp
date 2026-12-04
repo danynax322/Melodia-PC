@@ -6,6 +6,13 @@
 #endif
 
 #include "SettingsDialog.h"
+#include "UiMotion.h"
+#include "MelodiaComboBox.h"
+#include "ModalPanel.h"
+#include "AvatarCrop.h"
+#include "AppTranslator.h"
+#include <QStyle>
+#include <QAbstractItemView>
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -14,16 +21,25 @@
 #include <QTabBar>
 #include <QFileDialog>
 #include <QColorDialog>
-#include <QInputDialog>
-#include <QMessageBox>
 #include <QSettings>
+#include <QFormLayout>
+#include <QToolButton>
 #include <QCoreApplication>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QStandardPaths>
+#include <QSaveFile>
+#include <QSignalBlocker>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QShowEvent>
+#include <QResizeEvent>
+#include <QButtonGroup>
 #include <QPainter>
 #include <QPainterPath>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QGraphicsDropShadowEffect>
@@ -69,16 +85,30 @@ QPixmap SettingsDialog::createCircularAvatarPixmap(const QString& imagePath, int
     return out;
 }
 
-bool SettingsDialog::isWindowsAutoStartEnabled() {
+#ifdef Q_OS_LINUX
+static QString linuxAutostartPath() {
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
+        .filePath("autostart/melodia.desktop");
+}
+#endif
+
+bool SettingsDialog::isSystemAutoStartEnabled() {
+    if (qApp->property("previewOnboarding").toBool()) return false;
 #ifdef _WIN32
     QSettings reg("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
     return reg.contains("Melodia") && !reg.value("Melodia").toString().trimmed().isEmpty();
+#elif defined(Q_OS_LINUX)
+    const auto path = linuxAutostartPath();
+    if (!QFileInfo::exists(path)) return false;
+    const QSettings entry(path, QSettings::IniFormat);
+    return !entry.value("Desktop Entry/Hidden", false).toBool();
 #else
     return false;
 #endif
 }
 
-void SettingsDialog::setWindowsAutoStartEnabled(bool enabled) {
+bool SettingsDialog::setSystemAutoStartEnabled(bool enabled) {
+    if (qApp->property("previewOnboarding").toBool()) return false;
 #ifdef _WIN32
     QSettings reg("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
     if (enabled) {
@@ -88,8 +118,33 @@ void SettingsDialog::setWindowsAutoStartEnabled(bool enabled) {
         reg.remove("Melodia");
     }
     reg.sync();
+    return reg.status() == QSettings::NoError;
+#elif defined(Q_OS_LINUX)
+    const auto path = linuxAutostartPath();
+    if (!enabled) return !QFileInfo::exists(path) || QFile::remove(path);
+    QString executable = qEnvironmentVariable("APPIMAGE");
+    if (!QFileInfo(executable).isAbsolute() || !QFileInfo(executable).isExecutable()) {
+        executable = QCoreApplication::applicationFilePath();
+    }
+    if (executable.contains('\n') || executable.contains('\r')) return false;
+    QString execArgument;
+    for (const QChar ch : executable) {
+        if (ch == '%') execArgument += '%';
+        if (ch == '\\' || ch == '"' || ch == '`' || ch == '$') execArgument += '\\';
+        execArgument += ch;
+    }
+    execArgument.replace("\\", "\\\\");
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+    QSaveFile entry(path);
+    if (!entry.open(QIODevice::WriteOnly)) return false;
+    // Keep the command name independent of field-code escaping in the executable path.
+    const auto data = QString("[Desktop Entry]\nType=Application\nName=Melodia\n"
+                              "Exec=env \"%1\" --minimized\nTerminal=false\n")
+        .arg(execArgument).toUtf8();
+    return entry.write(data) == data.size() && entry.commit();
 #else
     Q_UNUSED(enabled);
+    return false;
 #endif
 }
 
@@ -98,15 +153,10 @@ SettingsDialog::SettingsDialog(
     const QStringList& availableFonts,
     QWidget* parent,
     int initialTab
-) : QDialog(parent), m_settings(settings) {
+) : QWidget(parent), m_settings(settings) {
     if (m_settings->eqBandsDb.size() != 10) {
         m_settings->eqBandsDb = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     }
-
-    setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
-    setAttribute(Qt::WA_TranslucentBackground);
-    setModal(true);
-    resize(880, 710);
 
     m_appearanceDebounceTimer = new QTimer(this);
     m_appearanceDebounceTimer->setSingleShot(true);
@@ -134,96 +184,242 @@ void SettingsDialog::scheduleAppearanceUpdate() {
 void SettingsDialog::setCurrentTab(int index) {
     if (m_tabs && index >= 0 && index < m_tabs->count()) {
         m_tabs->setCurrentIndex(index);
+        if (index == 4) populatePluginsContainer();
     }
 }
 
 void SettingsDialog::setupUi(const QStringList& availableFonts, int initialTab) {
     auto* outerLayout = new QVBoxLayout(this);
-    outerLayout->setContentsMargins(18, 18, 18, 18);
+    outerLayout->setContentsMargins(0, 0, 0, 0);
 
     m_card = new QWidget(this);
-    m_card->setObjectName("settingsModalCard");
-
-    m_cardOpacity = new QGraphicsOpacityEffect(m_card);
-    m_cardOpacity->setOpacity(0.0);
-    m_card->setGraphicsEffect(m_cardOpacity);
+    m_card->setObjectName("embeddedSettingsCard");
 
     auto* cardLayout = new QVBoxLayout(m_card);
-    cardLayout->setContentsMargins(24, 18, 24, 18);
-    cardLayout->setSpacing(12);
-
-    auto* headerLayout = new QHBoxLayout();
-    auto* titleLabel = new QLabel("◈ Настройки Melodia (Мелодия) v3.1", m_card);
-    titleLabel->setObjectName("modalTitleLabel");
-    auto* closeBtn = new QPushButton("✕", m_card);
-    closeBtn->setFixedSize(32, 32);
-    closeBtn->setObjectName("modalCloseBtn");
-    closeBtn->setCursor(Qt::PointingHandCursor);
-    connect(closeBtn, &QPushButton::clicked, this, &SettingsDialog::animateClose);
-
-    headerLayout->addWidget(titleLabel);
-    headerLayout->addStretch();
-    headerLayout->addWidget(closeBtn);
+    cardLayout->setContentsMargins(10, 4, 10, 6);
+    cardLayout->setSpacing(10);
 
     m_tabs = new QTabWidget(m_card);
     m_tabs->setObjectName("settingsTabs");
-    m_tabs->setUsesScrollButtons(false);
+    m_tabs->setUsesScrollButtons(true);
     if (m_tabs->tabBar()) {
-        m_tabs->tabBar()->setUsesScrollButtons(false);
+        m_tabs->tabBar()->setUsesScrollButtons(true);
         m_tabs->tabBar()->setExpanding(false);
     }
+    m_tabs->setMinimumSize(320, 160);
 
-    m_tabs->addTab(createAppearanceTab(availableFonts), "🎨 Оформление");
-    m_tabs->addTab(createAudioEqTab(), "🎚 Эквалайзер");
-    m_tabs->addTab(createAccountsTab(), "🔑 Источники");
-    m_tabs->addTab(createIntegrationsTab(), "👤 Профиль и Discord");
+    m_tabs->addTab(createAppearanceTab(availableFonts), tr("Оформление"));
+    m_tabs->addTab(createAudioEqTab(), tr("Эквалайзер"));
+    m_tabs->addTab(createAccountsTab(), tr("Источники"));
+    m_tabs->addTab(createIntegrationsTab(), tr("Профиль и облако"));
+    m_tabs->addTab(createPluginsTab(), tr("Плагины"));
+    m_tabs->addTab(createGeneralTab(), tr("Общие"));
+
+    auto* workspace = new QHBoxLayout;
+    workspace->setSpacing(18);
+    m_categoryRail = new QWidget(m_card);
+    m_categoryRail->setObjectName("settingsCategoryRail");
+    auto* categories = new QVBoxLayout(m_categoryRail);
+    categories->setContentsMargins(6, 8, 6, 8);
+    categories->setSpacing(4);
+    auto* group = new QButtonGroup(m_categoryRail);
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        auto* button = new QPushButton(m_tabs->tabText(i), m_categoryRail);
+        button->setObjectName("settingsCategory");
+        button->setCheckable(true);
+        button->setCursor(Qt::PointingHandCursor);
+        group->addButton(button, i);
+        categories->addWidget(button);
+    }
+    categories->addStretch();
+    m_categoryRail->setMinimumWidth(166);
+    m_categoryRail->hide();
+    workspace->addWidget(m_categoryRail);
+    workspace->addWidget(m_tabs, 1);
+    connect(group, &QButtonGroup::idClicked, m_tabs, &QTabWidget::setCurrentIndex);
+    connect(m_tabs, &QTabWidget::currentChanged, group, [group](int index) {
+        if (auto* button = group->button(index)) button->setChecked(true);
+    });
+    group->button(m_tabs->currentIndex())->setChecked(true);
+
+    for (QSlider* slider : findChildren<QSlider*>()) {
+        slider->installEventFilter(this);
+    }
 
     if (initialTab >= 0 && initialTab < m_tabs->count()) {
         m_tabs->setCurrentIndex(initialTab);
     }
 
     auto* footerLayout = new QHBoxLayout();
-    auto* aboutBtn = new QPushButton("О программе", m_card);
+    auto* aboutBtn = new QPushButton(tr("О программе"), m_card);
     aboutBtn->setIcon(QIcon("assets/icons/info.svg"));
     aboutBtn->setCursor(Qt::PointingHandCursor);
     connect(aboutBtn, &QPushButton::clicked, this, [this]() {
-        QMessageBox::information(
+        ModalPanel::notify(
             this,
-            "О программе — Melodia (Мелодия) v3.1",
-            "Melodia (Мелодия) v3.1\n"
-            "Гибридный десктопный аудиоплеер для Windows 11 x64\n\n"
-            "• Интерфейс: C++20 / Qt 6 (Frameless Glass UI)\n"
-            "• Аудио-движок: Rust (rodio + symphonia + 10-band EQ)\n"
-            "• Сервисы: Python 3 (Яндекс Музыка, Spotify, Моя волна, Discord RPC, Плагины)"
+            tr("О программе"),
+            tr("Melodia 1.0.0\n"
+               "Музыкальный плеер для Linux и Windows\n\n"
+               "Интерфейс Qt 6, аудиодвижок Rust и интеграции на Python.")
         );
     });
 
-    auto* hintLabel = new QLabel("Изменения тем, разрешения и эквалайзера применяются мгновенно", m_card);
-    hintLabel->setObjectName("modalHintLabel");
-    auto* doneBtn = new QPushButton("Готово", m_card);
+    auto* doneBtn = new QPushButton(tr("Готово"), m_card);
     doneBtn->setObjectName("accentPrimaryBtn");
     doneBtn->setMinimumWidth(110);
     doneBtn->setCursor(Qt::PointingHandCursor);
     connect(doneBtn, &QPushButton::clicked, this, &SettingsDialog::animateClose);
 
     footerLayout->addWidget(aboutBtn);
-    footerLayout->addSpacing(8);
-    footerLayout->addWidget(hintLabel);
     footerLayout->addStretch();
     footerLayout->addWidget(doneBtn);
 
-    cardLayout->addLayout(headerLayout);
-    cardLayout->addWidget(m_tabs, 1);
+    cardLayout->addLayout(workspace, 1);
     cardLayout->addLayout(footerLayout);
     outerLayout->addWidget(m_card);
 }
 
-QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) {
-    auto* page = new QWidget(this);
+void SettingsDialog::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    if (!m_categoryRail || !m_tabs) return;
+    const bool wide = event->size().width() >= 880;
+    if (m_categoryRail->isHidden() == !wide) return;
+    m_categoryRail->setVisible(wide);
+    m_tabs->tabBar()->setVisible(!wide);
+    UiMotion::fadeIn(wide ? m_categoryRail : m_tabs->tabBar(), 135, 0.7);
+}
+
+QWidget* SettingsDialog::createGeneralTab() {
+    auto* scrollArea = new QScrollArea(this);
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scrollArea->setObjectName("settingsScroll");
+    scrollArea->viewport()->setObjectName("settingsViewport");
+
+    auto* page = new QWidget(scrollArea);
+    page->setMaximumWidth(920);
     auto* layout = new QVBoxLayout(page);
     layout->setSpacing(10);
 
-    auto* presetBox = new QGroupBox("Пресеты тем Melodia + Импорт / Экспорт JSON", page);
+    auto* generalBox = new QGroupBox(tr("Запуск и интерфейс"), page);
+    auto* general = new QFormLayout(generalBox);
+    general->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    general->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    auto* language = new MelodiaComboBox(generalBox);
+    language->setMaximumWidth(360);
+    auto* languageLabel = new QLabel(tr("Язык интерфейса"), generalBox);
+    languageLabel->setBuddy(language);
+    language->addItem(tr("Системный"), "system");
+    language->addItem(QStringLiteral("Русский"), "ru");
+    language->addItem(QStringLiteral("English"), "en");
+    language->setCurrentIndex(language->findData(AppTranslator::preference()));
+    auto* languageStatus = new QLabel(tr("Язык изменится при следующем запуске."), generalBox);
+    languageStatus->setWordWrap(true);
+    languageStatus->hide();
+    connect(language, &QComboBox::activated, this, [language, languageStatus](int index) {
+        AppTranslator::setPreference(language->itemData(index).toString());
+        languageStatus->show();
+    });
+    general->addRow(languageLabel, language);
+    general->addRow(languageStatus);
+    m_startupTabCombo = new MelodiaComboBox(generalBox);
+    m_startupTabCombo->addItem(tr("Главная"), "Home");
+    m_startupTabCombo->addItem("Spotify", "Spotify");
+    m_startupTabCombo->addItem(tr("Яндекс"), "Yandex");
+    m_startupTabCombo->addItem(tr("Локальные"), "Local");
+    m_startupTabCombo->addItem(tr("Плейлисты"), "Playlists");
+    m_startupTabCombo->addItem(tr("Последняя открытая вкладка"), "Last");
+    int stIdx = m_startupTabCombo->findData(m_settings->startupTab);
+    if (stIdx >= 0) m_startupTabCombo->setCurrentIndex(stIdx);
+    connect(m_startupTabCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        m_settings->startupTab = m_startupTabCombo->itemData(idx).toString();
+        emit appearanceChanged();
+    });
+
+    m_startupTabCombo->setMaximumWidth(360);
+    general->addRow(tr("Стартовая вкладка при запуске:"), m_startupTabCombo);
+    auto* reduceMotion = new QCheckBox(tr("Уменьшить анимацию интерфейса"), generalBox);
+    reduceMotion->setChecked(QSettings("Melodia", "Melodia").value("interface/reduceMotion", false).toBool());
+    connect(reduceMotion, &QCheckBox::toggled, this, [this](bool reduced) {
+        QSettings("Melodia", "Melodia").setValue("interface/reduceMotion", reduced);
+        emit appearanceChanged();
+    });
+    general->addRow(reduceMotion);
+    layout->addWidget(generalBox);
+
+    auto* trayBox = new QGroupBox(tr("Автозапуск, системный трей и папка скачивания"), page);
+    auto* trayLayout = new QVBoxLayout(trayBox);
+    trayLayout->setSpacing(6);
+
+    bool regAutoStart = isSystemAutoStartEnabled();
+    m_settings->autoStartSystem = regAutoStart;
+    m_autoStartCheck = new QCheckBox(tr("Запускать Melodia при старте системы"), trayBox);
+    m_autoStartCheck->setChecked(regAutoStart);
+    connect(m_autoStartCheck, &QCheckBox::toggled, this, [this](bool v) {
+        if (setSystemAutoStartEnabled(v)) {
+            m_settings->autoStartSystem = v;
+        } else {
+            const QSignalBlocker blocked(m_autoStartCheck);
+            m_autoStartCheck->setChecked(isSystemAutoStartEnabled());
+            ModalPanel::notify(this, tr("Автозапуск Melodia"), tr("Не удалось изменить системную настройку автозапуска."));
+        }
+    });
+
+    m_closeToTrayCheck = new QCheckBox(tr("Сворачивать Melodia в системный трей при нажатии на кнопку закрытия"), trayBox);
+    m_closeToTrayCheck->setChecked(m_settings->closeToTray);
+    connect(m_closeToTrayCheck, &QCheckBox::toggled, this, [this](bool v) { m_settings->closeToTray = v; });
+
+    m_trayNotifyCheck = new QCheckBox(tr("Показывать системные уведомления при переключении трека"), trayBox);
+    m_trayNotifyCheck->setChecked(m_settings->trayNotifications);
+    connect(m_trayNotifyCheck, &QCheckBox::toggled, this, [this](bool v) { m_settings->trayNotifications = v; });
+
+    auto* dlRow = new QHBoxLayout();
+    QString defaultDl = m_settings->downloadFolder.isEmpty()
+        ? QDir(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).filePath("Melodia_Music")
+        : m_settings->downloadFolder;
+    m_downloadFolderEdit = new QLineEdit(defaultDl, trayBox);
+    auto* btnBrowseDl = new QPushButton(tr("Папка..."), trayBox);
+    btnBrowseDl->setCursor(Qt::PointingHandCursor);
+    connect(btnBrowseDl, &QPushButton::clicked, this, [this]() {
+        QString dir = QFileDialog::getExistingDirectory(this, tr("Выберите папку для скачанной музыки"));
+        if (!dir.isEmpty()) {
+            m_settings->downloadFolder = dir;
+            m_downloadFolderEdit->setText(dir);
+        }
+    });
+    dlRow->addWidget(new QLabel(tr("Папка загрузок"), trayBox));
+    dlRow->addWidget(m_downloadFolderEdit, 1);
+    dlRow->addWidget(btnBrowseDl);
+
+    trayLayout->addWidget(m_autoStartCheck);
+    trayLayout->addWidget(m_closeToTrayCheck);
+    trayLayout->addWidget(m_trayNotifyCheck);
+    trayLayout->addLayout(dlRow);
+
+    layout->addWidget(trayBox);
+    layout->addStretch();
+    page->setObjectName("settingsScrollBody");
+    scrollArea->setWidget(page);
+    page->setAutoFillBackground(false);
+    scrollArea->viewport()->setAutoFillBackground(false);
+    return scrollArea;
+}
+
+QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) {
+    auto* scrollArea = new QScrollArea(this);
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scrollArea->setObjectName("settingsScroll");
+    scrollArea->viewport()->setObjectName("settingsViewport");
+
+    auto* page = new QWidget(scrollArea);
+    page->setMaximumWidth(920);
+    auto* layout = new QVBoxLayout(page);
+    layout->setSpacing(10);
+
+    auto* presetBox = new QGroupBox(tr("Темы"), page);
     auto* presetLayout = new QHBoxLayout(presetBox);
     presetLayout->setSpacing(8);
 
@@ -234,14 +430,15 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
         QString ac;
     };
     const QList<ThemePreset> melodiaPresets = {
-        {"🌸 Сакура", "#1a1326", "#f3eaff", "#ff8fb1"},
-        {"🌊 Море",   "#0e1b24", "#e6f4f7", "#5fd0c4"},
-        {"💜 Лаванда","#ece8f7", "#23203a", "#6a4de0"},
-        {"⚡ Неон",   "#0b0c10", "#e6edf3", "#00f2fe"}
+        {"Монохром", "#000000", "#ffffff", "#ffffff"},
+        {"Сакура", "#1a1326", "#f3eaff", "#ff8fb1"},
+        {"Море",   "#0e1b24", "#e6f4f7", "#5fd0c4"},
+        {"Лаванда","#ece8f7", "#23203a", "#6a4de0"},
+        {"Неон",   "#0b0c10", "#e6edf3", "#00f2fe"}
     };
 
     for (const auto& pr : melodiaPresets) {
-        auto* btn = new QPushButton(pr.name, presetBox);
+        auto* btn = new QPushButton(tr(pr.name.toUtf8().constData()), presetBox);
         btn->setCursor(Qt::PointingHandCursor);
         connect(btn, &QPushButton::clicked, this, [this, pr]() {
             m_settings->presetName = pr.name;
@@ -254,11 +451,11 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
         presetLayout->addWidget(btn);
     }
 
-    auto* exportThemeBtn = new QPushButton("📤 Экспорт JSON", presetBox);
+    auto* exportThemeBtn = new QPushButton(tr("📤 Экспорт JSON"), presetBox);
     exportThemeBtn->setCursor(Qt::PointingHandCursor);
     connect(exportThemeBtn, &QPushButton::clicked, this, &SettingsDialog::exportThemeToJson);
 
-    auto* importThemeBtn = new QPushButton("📥 Импорт JSON", presetBox);
+    auto* importThemeBtn = new QPushButton(tr("📥 Импорт JSON"), presetBox);
     importThemeBtn->setCursor(Qt::PointingHandCursor);
     connect(importThemeBtn, &QPushButton::clicked, this, &SettingsDialog::importThemeFromJson);
 
@@ -266,7 +463,7 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
     presetLayout->addWidget(exportThemeBtn);
     presetLayout->addWidget(importThemeBtn);
 
-    auto* colorBox = new QGroupBox("Цветовая палитра (Акцент и Фон с авто-контрастом WCAG 2.1)", page);
+    auto* colorBox = new QGroupBox(tr("Палитра"), page);
     auto* colorGrid = new QGridLayout(colorBox);
     colorGrid->setVerticalSpacing(8);
 
@@ -282,7 +479,7 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
         sw->setFixedSize(26, 26);
         sw->setCursor(Qt::PointingHandCursor);
         sw->setProperty("swatchHex", hex.toLower());
-        sw->setToolTip("Акцент: " + hex);
+        sw->setToolTip(tr("Акцент: ") + hex);
         connect(sw, &QPushButton::clicked, this, [this, hex]() {
             m_settings->accentColor = QColor(hex);
             updateSwatchSelection();
@@ -292,7 +489,7 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
         acRow->addWidget(sw);
     }
 
-    auto* customAcBtn = new QPushButton("🎨 Свой...", colorBox);
+    auto* customAcBtn = new QPushButton(tr("Свой акцент…"), colorBox);
     customAcBtn->setCursor(Qt::PointingHandCursor);
     connect(customAcBtn, &QPushButton::clicked, this, [this]() {
         QColor c = QColorDialog::getColor(m_settings->accentColor, this, "Выберите акцентный цвет");
@@ -316,13 +513,13 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
         sw->setFixedSize(26, 26);
         sw->setCursor(Qt::PointingHandCursor);
         sw->setProperty("swatchHex", hex.toLower());
-        sw->setToolTip("Фон: " + hex);
+        sw->setToolTip(tr("Фон: ") + hex);
         connect(sw, &QPushButton::clicked, this, [this, hex]() {
             m_settings->bgColor = QColor(hex);
             double lum = 0.2126 * m_settings->bgColor.redF() +
                          0.7152 * m_settings->bgColor.greenF() +
                          0.0722 * m_settings->bgColor.blueF();
-            m_settings->textColor = (lum > 0.5) ? QColor("#23203a") : QColor("#f3eaff");
+            m_settings->textColor = (lum > 0.52) ? QColor("#23203a") : QColor("#f3eaff");
             updateSwatchSelection();
             emit appearanceChanged();
         });
@@ -330,14 +527,14 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
         bgRow->addWidget(sw);
     }
 
-    auto* customBgBtn = new QPushButton("🎨 Фон...", colorBox);
+    auto* customBgBtn = new QPushButton(tr("Свой фон…"), colorBox);
     customBgBtn->setCursor(Qt::PointingHandCursor);
     connect(customBgBtn, &QPushButton::clicked, this, [this]() {
         QColor c = QColorDialog::getColor(m_settings->bgColor, this, "Выберите цвет фона");
         if (c.isValid()) {
             m_settings->bgColor = c;
             double lum = 0.2126 * c.redF() + 0.7152 * c.greenF() + 0.0722 * c.blueF();
-            m_settings->textColor = (lum > 0.5) ? QColor("#23203a") : QColor("#f3eaff");
+            m_settings->textColor = (lum > 0.52) ? QColor("#23203a") : QColor("#f3eaff");
             updateSwatchSelection();
             emit appearanceChanged();
         }
@@ -345,12 +542,17 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
     bgRow->addWidget(customBgBtn);
     bgRow->addStretch();
 
-    colorGrid->addWidget(new QLabel("Акцент (--ac):", colorBox), 0, 0);
+    colorGrid->addWidget(new QLabel(tr("Акцент"), colorBox), 0, 0);
     colorGrid->addLayout(acRow, 0, 1);
-    colorGrid->addWidget(new QLabel("Фон (--bg):", colorBox), 1, 0);
+    colorGrid->addWidget(new QLabel(tr("Фон"), colorBox), 1, 0);
     colorGrid->addLayout(bgRow, 1, 1);
 
-    auto* glassBox = new QGroupBox("Стеклянные панели, Свечение (Glow), Обои и Типографика", page);
+    auto* advanced = new QWidget(page);
+    advanced->setObjectName("advancedAppearance");
+    auto* advancedLayout = new QVBoxLayout(advanced);
+    advancedLayout->setContentsMargins(0, 0, 0, 0);
+    advancedLayout->setSpacing(10);
+    auto* glassBox = new QGroupBox(tr("Окно и панели"), advanced);
     auto* glassGrid = new QGridLayout(glassBox);
     glassGrid->setVerticalSpacing(8);
 
@@ -409,32 +611,31 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
         emit windowOpacitySaved();
     });
 
-    m_transparentBgCheck = new QCheckBox("Полностью прозрачный фон окна (виден рабочий стол)", glassBox);
+    m_transparentBgCheck = new QCheckBox(tr("Прозрачный фон окна"), glassBox);
     m_transparentBgCheck->setChecked(m_settings->transparentWindowBg);
     connect(m_transparentBgCheck, &QCheckBox::toggled, this, [this](bool checked) {
         m_settings->transparentWindowBg = checked;
         emit appearanceChanged();
     });
 
-    m_resolutionCombo = new QComboBox(glassBox);
+    m_showPlaylistCoversCheck = new QCheckBox(tr("Обложки плейлистов"), glassBox);
+    m_showPlaylistCoversCheck->setChecked(m_settings->showPlaylistCovers);
+    connect(m_showPlaylistCoversCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        m_settings->showPlaylistCovers = checked;
+        emit appearanceChanged();
+    });
+
+    m_resolutionCombo = new MelodiaComboBox(glassBox);
+    m_resolutionCombo->setMaximumWidth(420);
     m_resolutionCombo->addItem("1280 × 720 (HD)", QSize(1280, 720));
     m_resolutionCombo->addItem("1372 × 757 (Компактный)", QSize(1372, 757));
     m_resolutionCombo->addItem("1440 × 900 (WXGA+)", QSize(1440, 900));
     m_resolutionCombo->addItem("1600 × 900 (HD+)", QSize(1600, 900));
-    int matchedResIdx = 1;
-    for (int i = 0; i < m_resolutionCombo->count(); ++i) {
-        QSize sz = m_resolutionCombo->itemData(i).toSize();
-        if (sz.width() == m_settings->windowWidth && sz.height() == m_settings->windowHeight) {
-            matchedResIdx = i;
-            break;
-        }
-    }
-    m_resolutionCombo->setCurrentIndex(matchedResIdx);
+    m_resolutionCombo->addItem("1920 × 1080 (Full HD)", QSize(1920, 1080));
+    syncResolutionComboFromSettings();
     connect(m_resolutionCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
         QSize sz = m_resolutionCombo->itemData(idx).toSize();
         if (sz.isValid()) {
-            m_settings->windowWidth = sz.width();
-            m_settings->windowHeight = sz.height();
             emit windowResolutionChanged(sz.width(), sz.height());
         }
     });
@@ -461,7 +662,18 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
         scheduleAppearanceUpdate();
     });
 
-    m_fontCombo = new QComboBox(glassBox);
+    m_dropdownOpacitySlider = new QSlider(Qt::Horizontal, glassBox);
+    m_dropdownOpacitySlider->setRange(55, 100);
+    m_dropdownOpacitySlider->setValue(qBound(55, m_settings->dropdownOpacity, 100));
+    m_dropdownOpacityValLabel = new QLabel(QString::number(m_dropdownOpacitySlider->value()) + "%", glassBox);
+    m_dropdownOpacityValLabel->setMinimumWidth(42);
+    connect(m_dropdownOpacitySlider, &QSlider::valueChanged, this, [this](int val) {
+        m_settings->dropdownOpacity = val;
+        m_dropdownOpacityValLabel->setText(QString::number(val) + "%");
+        scheduleAppearanceUpdate();
+    });
+
+    m_fontCombo = new MelodiaComboBox(glassBox);
     QStringList allFonts = {
         "Mason Regular",
         "Google Sans",
@@ -490,10 +702,10 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
         emit appearanceChanged();
     });
 
-    m_fontSizeCombo = new QComboBox(glassBox);
-    m_fontSizeCombo->addItem("Малый (9 pt)", 0);
-    m_fontSizeCombo->addItem("Средний (10 pt)", 1);
-    m_fontSizeCombo->addItem("Крупный (11 pt)", 2);
+    m_fontSizeCombo = new MelodiaComboBox(glassBox);
+    m_fontSizeCombo->addItem(tr("Малый (9 pt)"), 0);
+    m_fontSizeCombo->addItem(tr("Средний (10 pt)"), 1);
+    m_fontSizeCombo->addItem(tr("Крупный (11 pt)"), 2);
     m_fontSizeCombo->setCurrentIndex(qBound(0, m_settings->fontSizeMode, 2));
     connect(m_fontSizeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
         m_settings->fontSizeMode = qBound(0, idx, 2);
@@ -501,12 +713,12 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
     });
 
     m_wallpaperEdit = new QLineEdit(m_settings->wallpaperPath, glassBox);
-    auto* browseWpBtn = new QPushButton("Выбрать...", glassBox);
-    auto* clearWpBtn = new QPushButton("Сбросить", glassBox);
+    auto* browseWpBtn = new QPushButton(tr("Выбрать..."), glassBox);
+    auto* clearWpBtn = new QPushButton(tr("Сбросить"), glassBox);
 
     connect(browseWpBtn, &QPushButton::clicked, this, [this]() {
         QString file = QFileDialog::getOpenFileName(
-            this, "Выберите фоновые обои", "", "Images (*.png *.jpg *.jpeg *.webp)"
+            this, tr("Выберите фоновые обои"), "", "Images (*.png *.jpg *.jpeg *.webp)"
         );
         if (!file.isEmpty()) {
             m_wallpaperEdit->setText(file);
@@ -520,57 +732,113 @@ QWidget* SettingsDialog::createAppearanceTab(const QStringList& availableFonts) 
         emit appearanceChanged();
     });
 
-    glassGrid->addWidget(new QLabel("Непрозрачность панелей (--op):", glassBox), 0, 0);
+    glassGrid->addWidget(new QLabel(tr("Непрозрачность панелей (--op):"), glassBox), 0, 0);
     glassGrid->addWidget(m_panelOpacitySlider, 0, 1, 1, 2);
     glassGrid->addWidget(m_panelOpacityValLabel, 0, 3);
 
-    glassGrid->addWidget(new QLabel("Скругление углов (--r):", glassBox), 1, 0);
+    glassGrid->addWidget(new QLabel(tr("Скругление углов (--r):"), glassBox), 1, 0);
     glassGrid->addWidget(m_radiusSlider, 1, 1, 1, 2);
     glassGrid->addWidget(m_radiusValLabel, 1, 3);
 
-    glassGrid->addWidget(new QLabel("Затемнение обоев (--dim):", glassBox), 2, 0);
-    glassGrid->addWidget(m_vignetteSlider, 2, 1, 1, 2);
-    glassGrid->addWidget(m_vignetteValLabel, 2, 3);
-
-    glassGrid->addWidget(new QLabel("Непрозрачность фона окна:", glassBox), 3, 0);
+    glassGrid->addWidget(new QLabel(tr("Непрозрачность фона окна:"), glassBox), 3, 0);
     glassGrid->addWidget(m_opacitySlider, 3, 1, 1, 2);
     glassGrid->addWidget(m_opacityValLabel, 3, 3);
 
-    glassGrid->addWidget(new QLabel("Режим стекла:", glassBox), 4, 0);
-    glassGrid->addWidget(m_transparentBgCheck, 4, 1, 1, 3);
+    glassGrid->addWidget(new QLabel(tr("Режим стекла и списков:"), glassBox), 4, 0);
+    auto* glassOptions = new QVBoxLayout;
+    glassOptions->setSpacing(4);
+    glassOptions->addWidget(m_transparentBgCheck);
+    glassOptions->addWidget(m_showPlaylistCoversCheck);
+    glassGrid->addLayout(glassOptions, 4, 1, 1, 3);
 
-    glassGrid->addWidget(new QLabel("Разрешение окна:", glassBox), 5, 0);
+    glassGrid->addWidget(new QLabel(tr("Разрешение окна:"), glassBox), 5, 0);
     glassGrid->addWidget(m_resolutionCombo, 5, 1, 1, 3);
 
-    glassGrid->addWidget(new QLabel("Свечение акцента (--glow):", glassBox), 6, 0);
+    glassGrid->addWidget(new QLabel(tr("Свечение акцента (--glow):"), glassBox), 6, 0);
     glassGrid->addWidget(m_glowSlider, 6, 1, 1, 2);
     glassGrid->addWidget(m_glowValLabel, 6, 3);
 
-    glassGrid->addWidget(new QLabel("Контур панелей (--border):", glassBox), 7, 0);
+    glassGrid->addWidget(new QLabel(tr("Контур панелей (--border):"), glassBox), 7, 0);
     glassGrid->addWidget(m_borderSlider, 7, 1, 1, 2);
     glassGrid->addWidget(m_borderValLabel, 7, 3);
 
-    glassGrid->addWidget(new QLabel("Гарнитура и размер шрифта:", glassBox), 8, 0);
-    glassGrid->addWidget(m_fontCombo, 8, 1);
-    glassGrid->addWidget(m_fontSizeCombo, 8, 2, 1, 2);
+    glassGrid->addWidget(new QLabel(tr("Непрозрачность выпадающих списков:"), glassBox), 8, 0);
+    glassGrid->addWidget(m_dropdownOpacitySlider, 8, 1, 1, 2);
+    glassGrid->addWidget(m_dropdownOpacityValLabel, 8, 3);
 
-    glassGrid->addWidget(new QLabel("Картинка обоев:", glassBox), 9, 0);
-    glassGrid->addWidget(m_wallpaperEdit, 9, 1);
-    glassGrid->addWidget(browseWpBtn, 9, 2);
-    glassGrid->addWidget(clearWpBtn, 9, 3);
+    auto* personalBox = new QGroupBox(tr("Обои и шрифт"), advanced);
+    auto* personalGrid = new QGridLayout(personalBox);
+    personalGrid->setVerticalSpacing(8);
+    personalGrid->addWidget(new QLabel(tr("Гарнитура и размер шрифта:"), personalBox), 2, 0);
+    personalGrid->addWidget(m_fontCombo, 2, 1);
+    personalGrid->addWidget(m_fontSizeCombo, 2, 2, 1, 2);
+
+    personalGrid->addWidget(new QLabel(tr("Картинка обоев:"), personalBox), 0, 0);
+    personalGrid->addWidget(m_wallpaperEdit, 0, 1);
+    personalGrid->addWidget(browseWpBtn, 0, 2);
+    personalGrid->addWidget(clearWpBtn, 0, 3);
+
+    personalGrid->addWidget(new QLabel(tr("Затемнение обоев (--dim):"), personalBox), 1, 0);
+    personalGrid->addWidget(m_vignetteSlider, 1, 1, 1, 2);
+    personalGrid->addWidget(m_vignetteValLabel, 1, 3);
+
+    auto* resetAppearance = new QPushButton(tr("Сбросить оформление"), page);
+    connect(resetAppearance, &QPushButton::clicked, this, [this] {
+        const AppSettings defaults;
+        m_settings->presetName = defaults.presetName;
+        m_settings->themePath = defaults.themePath;
+        m_settings->bgColor = defaults.bgColor;
+        m_settings->textColor = defaults.textColor;
+        m_settings->accentColor = defaults.accentColor;
+        m_settings->wallpaperPath.clear();
+        m_settings->panelOpacity = defaults.panelOpacity;
+        m_settings->panelRadius = defaults.panelRadius;
+        m_settings->windowOpacity = defaults.windowOpacity;
+        m_settings->transparentWindowBg = defaults.transparentWindowBg;
+        m_settings->showPlaylistCovers = defaults.showPlaylistCovers;
+        m_settings->vignetteIntensity = defaults.vignetteIntensity;
+        m_settings->glowIntensity = defaults.glowIntensity;
+        m_settings->borderOpacity = defaults.borderOpacity;
+        m_settings->dropdownOpacity = defaults.dropdownOpacity;
+        m_settings->fontFamily = defaults.fontFamily;
+        m_settings->fontSizeMode = defaults.fontSizeMode;
+        syncAppearanceControlsFromSettings();
+        updateSwatchSelection();
+        emit appearanceChanged();
+    });
 
     layout->addWidget(presetBox);
     layout->addWidget(colorBox);
-    layout->addWidget(glassBox);
+    auto* advancedToggle = new QToolButton(page);
+    advancedToggle->setObjectName("advancedAppearanceToggle");
+    advancedToggle->setText(tr("Расширенное оформление"));
+    advancedToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    advancedToggle->setArrowType(Qt::RightArrow);
+    advancedToggle->setCheckable(true);
+    advancedToggle->setCursor(Qt::PointingHandCursor);
+    advanced->hide();
+    connect(advancedToggle, &QToolButton::toggled, advanced, [advanced, advancedToggle](bool open) {
+        advancedToggle->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+        UiMotion::setExpanded(advanced, open);
+    });
+    advancedLayout->addWidget(glassBox);
+    advancedLayout->addWidget(personalBox);
+    advancedLayout->addWidget(resetAppearance, 0, Qt::AlignLeft);
+    layout->addWidget(advancedToggle, 0, Qt::AlignLeft);
+    layout->addWidget(advanced);
     layout->addStretch();
 
     updateSwatchSelection();
-    return page;
+    page->setObjectName("settingsScrollBody");
+    scrollArea->setWidget(page);
+    page->setAutoFillBackground(false);
+    scrollArea->viewport()->setAutoFillBackground(false);
+    return scrollArea;
 }
 
 void SettingsDialog::exportThemeToJson() {
     QString filePath = QFileDialog::getSaveFileName(
-        this, "Экспортировать тему Melodia в JSON", "melodia_theme.json", "JSON Theme (*.json)"
+        this, tr("Экспортировать тему Melodia в JSON"), "melodia_theme.json", "JSON Theme (*.json)"
     );
     if (filePath.isEmpty()) return;
 
@@ -585,6 +853,7 @@ void SettingsDialog::exportThemeToJson() {
     obj["window_opacity"] = m_settings->windowOpacity;
     obj["glow_intensity"] = m_settings->glowIntensity;
     obj["border_opacity"] = m_settings->borderOpacity;
+    obj["dropdown_opacity"] = m_settings->dropdownOpacity;
     obj["font_family"] = m_settings->fontFamily;
     obj["font_size_mode"] = m_settings->fontSizeMode;
     obj["wallpaper_path"] = m_settings->wallpaperPath;
@@ -597,7 +866,7 @@ void SettingsDialog::exportThemeToJson() {
 
 void SettingsDialog::importThemeFromJson() {
     QString filePath = QFileDialog::getOpenFileName(
-        this, "Импортировать тему Melodia из JSON", "", "JSON Theme (*.json)"
+        this, tr("Импортировать тему Melodia из JSON"), "", "JSON Theme (*.json)"
     );
     if (filePath.isEmpty()) return;
 
@@ -618,6 +887,7 @@ void SettingsDialog::importThemeFromJson() {
     m_settings->transparentWindowBg = obj["transparent_window_bg"].toBool(m_settings->transparentWindowBg);
     m_settings->glowIntensity = obj["glow_intensity"].toInt(m_settings->glowIntensity);
     m_settings->borderOpacity = obj["border_opacity"].toInt(m_settings->borderOpacity);
+    m_settings->dropdownOpacity = qBound(55, obj["dropdown_opacity"].toInt(m_settings->dropdownOpacity), 100);
     m_settings->fontFamily = obj["font_family"].toString(m_settings->fontFamily);
     m_settings->fontSizeMode = qBound(0, obj["font_size_mode"].toInt(m_settings->fontSizeMode), 2);
     m_settings->wallpaperPath = obj["wallpaper_path"].toString(m_settings->wallpaperPath);
@@ -633,8 +903,10 @@ void SettingsDialog::syncAppearanceControlsFromSettings() {
     if (m_vignetteSlider) m_vignetteSlider->setValue(m_settings->vignetteIntensity);
     if (m_opacitySlider) m_opacitySlider->setValue(m_settings->windowOpacity);
     if (m_transparentBgCheck) m_transparentBgCheck->setChecked(m_settings->transparentWindowBg);
+    if (m_showPlaylistCoversCheck) m_showPlaylistCoversCheck->setChecked(m_settings->showPlaylistCovers);
     if (m_glowSlider) m_glowSlider->setValue(m_settings->glowIntensity);
     if (m_borderSlider) m_borderSlider->setValue(m_settings->borderOpacity);
+    if (m_dropdownOpacitySlider) m_dropdownOpacitySlider->setValue(qBound(55, m_settings->dropdownOpacity, 100));
     if (m_wallpaperEdit) m_wallpaperEdit->setText(m_settings->wallpaperPath);
     if (m_fontSizeCombo) m_fontSizeCombo->setCurrentIndex(qBound(0, m_settings->fontSizeMode, 2));
     if (m_fontCombo) {
@@ -668,11 +940,19 @@ void SettingsDialog::updateSwatchSelection() {
 }
 
 QWidget* SettingsDialog::createAudioEqTab() {
-    auto* page = new QWidget(this);
+    auto* scrollArea = new QScrollArea(this);
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scrollArea->setObjectName("settingsScroll");
+    scrollArea->viewport()->setObjectName("settingsViewport");
+
+    auto* page = new QWidget(scrollArea);
+    page->setMaximumWidth(760);
     auto* layout = new QVBoxLayout(page);
     layout->setSpacing(12);
 
-    auto* presetBox = new QGroupBox("Пресеты эквалайзера (13 студийных + сохранение своих пресетов)", page);
+    auto* presetBox = new QGroupBox(tr("Профиль звука"), page);
     auto* presetMainLayout = new QVBoxLayout(presetBox);
     presetMainLayout->setSpacing(8);
 
@@ -696,62 +976,72 @@ QWidget* SettingsDialog::createAudioEqTab() {
         {"Headphones",  { 4,  6,  4, -1, -2,  1,  3,  5,  6,  4}}
     };
 
-    auto* gridPresets = new QGridLayout();
-    gridPresets->setSpacing(6);
+    auto* presets = new MelodiaComboBox(presetBox);
+    presets->setObjectName("eqPresetCombo");
+    presets->setMaximumWidth(280);
+    presets->addItem(tr("Выберите пресет"));
+    for (const auto& preset : builtInPresets) presets->addItem(preset.name, preset.name);
 
-    for (int i = 0; i < builtInPresets.size(); ++i) {
-        const auto& p = builtInPresets[i];
-        auto* btn = new QPushButton(p.name, presetBox);
-        btn->setCursor(Qt::PointingHandCursor);
-        connect(btn, &QPushButton::clicked, this, [this, p]() {
-            applyEqPresetVector(p.name, p.bands);
-        });
-        gridPresets->addWidget(btn, i / 7, i % 7);
-    }
-    presetMainLayout->addLayout(gridPresets);
-
-    auto* customRow = new QHBoxLayout();
-    m_customPresetsCombo = new QComboBox(presetBox);
-    m_customPresetsCombo->setMinimumWidth(220);
+    m_customPresetsCombo = new MelodiaComboBox(presetBox);
+    m_customPresetsCombo->setMaximumWidth(280);
     rebuildEqPresetButtons();
+    const int builtInIndex = presets->findData(m_settings->eqPresetName);
+    const int customIndex = m_customPresetsCombo->findData(m_settings->eqPresetName);
+    presets->setCurrentIndex(qMax(0, builtInIndex));
+    m_customPresetsCombo->setCurrentIndex(qMax(0, customIndex));
 
-    auto* btnApplyCustom = new QPushButton("Применить свой пресет", presetBox);
-    btnApplyCustom->setCursor(Qt::PointingHandCursor);
-    connect(btnApplyCustom, &QPushButton::clicked, this, [this]() {
-        QString key = m_customPresetsCombo->currentData().toString();
-        if (m_settings->customEqPresets.contains(key)) {
-            applyEqPresetVector(key, m_settings->customEqPresets[key]);
-        }
+    connect(presets, &QComboBox::activated, this, [this, presets, builtInPresets](int index) {
+        if (index == 0) return;
+        const auto& preset = builtInPresets.at(index - 1);
+        m_customPresetsCombo->setCurrentIndex(0);
+        applyEqPresetVector(preset.name, preset.bands);
+    });
+    connect(m_customPresetsCombo, &QComboBox::activated, this, [this, presets](int index) {
+        if (index == 0) return;
+        const QString key = m_customPresetsCombo->currentData().toString();
+        presets->setCurrentIndex(0);
+        applyEqPresetVector(key, m_settings->customEqPresets.value(key));
     });
 
-    auto* btnSaveCustom = new QPushButton("💾 Сохранить свой пресет...", presetBox);
-    btnSaveCustom->setObjectName("accentPrimaryBtn");
+    auto* btnSaveCustom = new QPushButton(tr("Сохранить пресет…"), presetBox);
     btnSaveCustom->setCursor(Qt::PointingHandCursor);
-    connect(btnSaveCustom, &QPushButton::clicked, this, [this]() {
+    connect(btnSaveCustom, &QPushButton::clicked, this, [this, presets]() {
         bool ok = false;
-        QString name = QInputDialog::getText(
-            this, "Сохранить пресет эквалайзера", "Название вашего пресета:", QLineEdit::Normal, "Мой звук", &ok
+        QString name = ModalPanel::getText(
+            this, tr("Сохранить пресет эквалайзера"), tr("Название пресета"), QLineEdit::Normal, tr("Мой звук"), &ok
         );
         if (ok && !name.trimmed().isEmpty()) {
             QString clean = name.trimmed();
             m_settings->customEqPresets[clean] = m_settings->eqBandsDb;
             m_settings->eqPresetName = clean;
             rebuildEqPresetButtons();
+            m_customPresetsCombo->setCurrentIndex(m_customPresetsCombo->findData(clean));
+            presets->setCurrentIndex(0);
             emit eq10BandChanged();
         }
     });
 
-    customRow->addWidget(new QLabel("Мои пресеты:", presetBox));
-    customRow->addWidget(m_customPresetsCombo, 1);
-    customRow->addWidget(btnApplyCustom);
-    customRow->addWidget(btnSaveCustom);
-    presetMainLayout->addLayout(customRow);
+    auto* presetControls = new QGridLayout;
+    auto* factoryLabel = new QLabel(tr("Готовые пресеты"), presetBox);
+    auto* customLabel = new QLabel(tr("Мои пресеты"), presetBox);
+    factoryLabel->setBuddy(presets);
+    customLabel->setBuddy(m_customPresetsCombo);
+    presetControls->addWidget(factoryLabel, 0, 0);
+    presetControls->addWidget(customLabel, 0, 1);
+    presetControls->addWidget(presets, 1, 0);
+    presetControls->addWidget(m_customPresetsCombo, 1, 1);
+    presetControls->addWidget(btnSaveCustom, 1, 2, Qt::AlignLeft);
+    presetControls->setColumnStretch(0, 1);
+    presetControls->setColumnStretch(1, 1);
+    presetMainLayout->addLayout(presetControls);
 
-    auto* bandsBox = new QGroupBox("Полосы частот, дБ (-12 .. +12 dB) — Rust DSP Engine", page);
+    auto* bandsBox = new QGroupBox(tr("Полосы частот · −12…+12 дБ"), page);
     auto* bandsVLayout = new QVBoxLayout(bandsBox);
-
-    auto* bandsHLayout = new QHBoxLayout();
-    bandsHLayout->setSpacing(10);
+    auto* bandsPanel = new QWidget(bandsBox);
+    bandsPanel->setMaximumWidth(640);
+    auto* bandsHLayout = new QHBoxLayout(bandsPanel);
+    bandsHLayout->setContentsMargins(0, 0, 0, 0);
+    bandsHLayout->setSpacing(4);
 
     const QStringList freqLabels = {
         "32Hz", "64Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz"
@@ -767,23 +1057,28 @@ QWidget* SettingsDialog::createAudioEqTab() {
         int initVal = (i < m_settings->eqBandsDb.size()) ? m_settings->eqBandsDb[i] : 0;
         auto* valLbl = new QLabel((initVal > 0 ? "+" : "") + QString::number(initVal), bandsBox);
         valLbl->setAlignment(Qt::AlignCenter);
-        valLbl->setMinimumWidth(34);
+        valLbl->setMinimumWidth(30);
+        valLbl->setObjectName("eqBandValue");
 
         auto* slider = new QSlider(Qt::Vertical, bandsBox);
         slider->setRange(-12, 12);
         slider->setValue(initVal);
-        slider->setFixedHeight(140);
+        slider->setFixedHeight(108);
+        slider->setAccessibleName(freqLabels[i]);
         slider->setCursor(Qt::PointingHandCursor);
 
         auto* freqLbl = new QLabel(freqLabels[i], bandsBox);
         freqLbl->setAlignment(Qt::AlignCenter);
-        freqLbl->setStyleSheet("font-size: 11px; font-weight: 700;");
+        freqLbl->setObjectName("eqBandFrequency");
 
-        connect(slider, &QSlider::valueChanged, this, [this, i, valLbl](int v) {
+        connect(slider, &QSlider::valueChanged, this, [this, i, valLbl, presets](int v) {
             if (i < m_settings->eqBandsDb.size()) {
                 m_settings->eqBandsDb[i] = v;
+                m_settings->eqPresetName.clear();
             }
             valLbl->setText((v > 0 ? "+" : "") + QString::number(v));
+            presets->setCurrentIndex(0);
+            m_customPresetsCombo->setCurrentIndex(0);
             emit eq10BandChanged();
         });
 
@@ -796,11 +1091,13 @@ QWidget* SettingsDialog::createAudioEqTab() {
         bandsHLayout->addLayout(col);
     }
 
-    bandsVLayout->addLayout(bandsHLayout);
+    bandsVLayout->addWidget(bandsPanel);
 
     auto* preampRow = new QHBoxLayout();
     m_preampSlider = new QSlider(Qt::Horizontal, bandsBox);
     m_preampSlider->setRange(-12, 12);
+    m_preampSlider->setMaximumWidth(380);
+    m_preampSlider->setAccessibleName(tr("Предусиление"));
     m_preampSlider->setValue(m_settings->eqPreampDb);
     m_preampValueLabel = new QLabel(
         (m_settings->eqPreampDb > 0 ? "+" : "") + QString::number(m_settings->eqPreampDb) + " dB", bandsBox
@@ -813,16 +1110,25 @@ QWidget* SettingsDialog::createAudioEqTab() {
         emit eq10BandChanged();
     });
 
-    preampRow->addWidget(new QLabel("Предусиление (Preamp):", bandsBox));
+    preampRow->addWidget(new QLabel(tr("Предусиление"), bandsBox));
     preampRow->addWidget(m_preampSlider, 1);
     preampRow->addWidget(m_preampValueLabel);
+    preampRow->addStretch();
     bandsVLayout->addSpacing(6);
     bandsVLayout->addLayout(preampRow);
 
-    layout->addWidget(presetBox);
+    auto* description = new QLabel(tr("Эквалайзер применяется к локальным трекам и Яндекс Музыке. Spotify воспроизводится через Soloist."), page);
+    description->setObjectName("modalHintLabel");
+    description->setWordWrap(true);
+    layout->addWidget(description);
     layout->addWidget(bandsBox);
+    layout->addWidget(presetBox);
     layout->addStretch();
-    return page;
+    page->setObjectName("settingsScrollBody");
+    scrollArea->setWidget(page);
+    page->setAutoFillBackground(false);
+    scrollArea->viewport()->setAutoFillBackground(false);
+    return scrollArea;
 }
 
 void SettingsDialog::applyEqPresetVector(const QString& presetName, const QVector<int>& vals) {
@@ -844,95 +1150,151 @@ void SettingsDialog::applyEqPresetVector(const QString& presetName, const QVecto
 void SettingsDialog::rebuildEqPresetButtons() {
     if (!m_customPresetsCombo) return;
     m_customPresetsCombo->clear();
-    if (m_settings->customEqPresets.isEmpty()) {
-        m_customPresetsCombo->addItem("Нет сохранённых пресетов", "");
-        return;
-    }
+    const bool hasPresets = !m_settings->customEqPresets.isEmpty();
+    m_customPresetsCombo->addItem(hasPresets ? tr("Выберите пресет") : tr("Нет сохранённых пресетов"));
+    m_customPresetsCombo->setEnabled(hasPresets);
     for (auto it = m_settings->customEqPresets.constBegin(); it != m_settings->customEqPresets.constEnd(); ++it) {
-        m_customPresetsCombo->addItem("⭐ " + it.key(), it.key());
+        m_customPresetsCombo->addItem(it.key(), it.key());
     }
 }
 
 QWidget* SettingsDialog::createAccountsTab() {
-    auto* page = new QWidget(this);
+    auto* scrollArea = new QScrollArea(this);
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scrollArea->setObjectName("settingsScroll");
+    scrollArea->viewport()->setObjectName("settingsViewport");
+
+    auto* page = new QWidget(scrollArea);
+    page->setMaximumWidth(920);
     auto* layout = new QVBoxLayout(page);
     layout->setSpacing(12);
 
     m_authStatusLabel = new QLabel(
-        "✅ Локальный стрим-мост Melodia (127.0.0.1) активен: подключите Яндекс Музыку или используйте публичный режим Spotify.", page
+        "", page
     );
     m_authStatusLabel->setWordWrap(true);
     m_authStatusLabel->setObjectName("authStatusBanner");
+    m_authStatusLabel->hide();
 
-    auto* ymBox = new QGroupBox("Яндекс Музыка (Прямой поток MP3 320 kbps / Моя волна / Мне нравится)", page);
+    auto* ymBox = new QGroupBox(tr("Яндекс Музыка"), page);
     auto* ymLayout = new QVBoxLayout(ymBox);
 
     auto* ymHelp = new QLabel(
-        "1. Нажмите «Открыть окно входа Яндекс OAuth» и авторизуйтесь.\n"
-        "2. Скопируйте адресную строку с токеном (или сам токен) в поле ниже и нажмите «Подключить».",
+        tr("Откройте вход в Яндекс. После авторизации нажмите «Подключить» и вставьте токен или адресную строку с токеном."),
         ymBox
     );
     ymHelp->setWordWrap(true);
 
-    m_yandexTokenEdit = new QLineEdit(m_settings->yandexToken, ymBox);
-    m_yandexTokenEdit->setPlaceholderText("Вставьте OAuth-токен или ссылку #access_token=...");
-    m_yandexTokenEdit->setEchoMode(QLineEdit::Password);
-
     auto* ymBtnRow = new QHBoxLayout();
-    auto* ymBrowserBtn = new QPushButton("🌐 1. Открыть окно входа Яндекс OAuth", ymBox);
-    auto* ymConnectBtn = new QPushButton("🔑 2. Подключить аккаунт Яндекс", ymBox);
+    auto* ymBrowserBtn = new QPushButton(tr("Открыть вход в Яндекс"), ymBox);
+    auto* ymConnectBtn = new QPushButton(tr("Подключить"), ymBox);
     ymConnectBtn->setObjectName("accentPrimaryBtn");
 
     connect(ymBrowserBtn, &QPushButton::clicked, this, &SettingsDialog::yandexBrowserLoginRequested);
     connect(ymConnectBtn, &QPushButton::clicked, this, [this]() {
-        m_settings->yandexToken = m_yandexTokenEdit->text().trimmed();
-        emit yandexAuthRequested(m_settings->yandexToken);
+        const auto token = ModalPanel::getText(this, tr("Яндекс Музыка"),
+            tr("Вставьте OAuth-токен или ссылку #access_token=..."),
+            QLineEdit::Password, m_settings->yandexToken).trimmed();
+        if (!token.isEmpty()) emit yandexAuthRequested(token);
     });
 
     ymBtnRow->addWidget(ymBrowserBtn);
     ymBtnRow->addWidget(ymConnectBtn);
+    auto* ymSyncBtn = new QPushButton(tr("Синхронизировать"), ymBox);
+    connect(ymSyncBtn, &QPushButton::clicked, this, &SettingsDialog::yandexSyncRequested);
+    ymBtnRow->addWidget(ymSyncBtn);
+    ymBtnRow->addStretch();
     ymLayout->addWidget(ymHelp);
-    ymLayout->addWidget(m_yandexTokenEdit);
     ymLayout->addLayout(ymBtnRow);
 
-    auto* spBox = new QGroupBox("Spotify Direct (Синхронизация медиатеки OAuth + Кросс-стриминг MP3)", page);
-    auto* spLayout = new QGridLayout(spBox);
+    auto* spBox = new QGroupBox("Spotify", page);
+    auto* spLayout = new QVBoxLayout(spBox);
+    spLayout->setSpacing(10);
 
-    m_spotifyIdEdit = new QLineEdit(m_settings->spotifyClientId, spBox);
-    m_spotifyIdEdit->setPlaceholderText("Spotify Client ID");
+    m_soloistStatus = new QLabel(tr("Spotify не подключён"), spBox);
+    m_soloistStatus->setObjectName("soloistStatus");
+    m_soloistStatus->setWordWrap(true);
+    m_soloistStatus->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    m_soloistStatus->setTextFormat(Qt::PlainText);
+    auto* spButtons = new QHBoxLayout();
+    m_soloistConnect = new QPushButton(tr("Подключить"), spBox);
+    m_soloistConnect->setObjectName("accentPrimaryBtn");
+    m_soloistRemove = new QPushButton(tr("Удалить ключ"), spBox);
+    m_soloistRemove->setObjectName("settingsLink");
+    m_soloistRemove->hide();
+    spButtons->addWidget(m_soloistConnect);
+    auto* spSyncBtn = new QPushButton(tr("Синхронизировать"), spBox);
+    connect(spSyncBtn, &QPushButton::clicked, this, &SettingsDialog::spotifySyncRequested);
+    spButtons->addWidget(spSyncBtn);
+    spButtons->addStretch();
+    spButtons->addWidget(m_soloistRemove);
 
-    m_spotifySecretEdit = new QLineEdit(m_settings->spotifyClientSecret, spBox);
-    m_spotifySecretEdit->setPlaceholderText("Spotify Client Secret");
-    m_spotifySecretEdit->setEchoMode(QLineEdit::Password);
+    auto* keyLink = new QPushButton(tr("Получить персональный ключ"), spBox);
+    keyLink->setObjectName("settingsLink");
+    keyLink->setCursor(Qt::PointingHandCursor);
+    connect(keyLink, &QPushButton::clicked, this, [] {
+        QDesktopServices::openUrl(QUrl("https://developer.spotify.com/dashboard/soloist"));
+    });
+    spLayout->addWidget(m_soloistStatus);
+    spLayout->addLayout(spButtons);
+    spLayout->addWidget(keyLink, 0, Qt::AlignLeft);
 
-    auto* spConnectBtn = new QPushButton("🚀 Войти в Spotify в 1 клик (127.0.0.1:8888)", spBox);
-    spConnectBtn->setObjectName("accentPrimaryBtn");
-
-    connect(spConnectBtn, &QPushButton::clicked, this, [this]() {
-        m_settings->spotifyClientId = m_spotifyIdEdit->text().trimmed();
-        m_settings->spotifyClientSecret = m_spotifySecretEdit->text().trimmed();
-        emit spotifyAuthRequested(m_settings->spotifyClientId, m_settings->spotifyClientSecret);
+    connect(m_soloistConnect, &QPushButton::clicked, this, [this] {
+        bool ok = false;
+        const bool hasKey = !m_soloistRemove->isHidden();
+        const auto key = ModalPanel::getText(this, "Spotify Soloist",
+            hasKey ? tr("Введите новый ключ для замены или оставьте поле пустым для повторного подключения.")
+                   : tr("Персональный API-ключ Spotify Soloist"),
+            QLineEdit::Password, {}, &ok).trimmed();
+        if (ok && (hasKey || !key.isEmpty())) emit soloistConnectRequested(key);
+    });
+    connect(m_soloistRemove, &QPushButton::clicked, this, [this] {
+        if (ModalPanel::confirm(this, "Spotify", tr("Удалить сохранённый ключ Soloist с этого устройства?"))) {
+            emit soloistRemoveRequested();
+        }
     });
 
-    spLayout->addWidget(new QLabel("Client ID:", spBox), 0, 0);
-    spLayout->addWidget(m_spotifyIdEdit, 0, 1);
-    spLayout->addWidget(new QLabel("Client Secret:", spBox), 1, 0);
-    spLayout->addWidget(m_spotifySecretEdit, 1, 1);
-    spLayout->addWidget(spConnectBtn, 2, 0, 1, 2);
+    auto* transferBox = new QGroupBox(tr("Перенос медиатеки"), page);
+    auto* transferLayout = new QHBoxLayout(transferBox);
+    auto* transferDesc = new QLabel(
+        tr("Импорт любимых треков, плейлистов Spotify, ссылок или файлов (.txt / .csv / .json)."),
+        transferBox
+    );
+    transferDesc->setWordWrap(true);
+    auto* openTransferBtn = new QPushButton(tr("Открыть мастер переноса"), transferBox);
+    openTransferBtn->setCursor(Qt::PointingHandCursor);
+    connect(openTransferBtn, &QPushButton::clicked, this, &SettingsDialog::openLibraryTransferRequested);
+    transferLayout->addWidget(transferDesc, 1);
+    transferLayout->addWidget(openTransferBtn, 0);
 
+    layout->addWidget(spBox);
     layout->addWidget(m_authStatusLabel);
     layout->addWidget(ymBox);
-    layout->addWidget(spBox);
+    layout->addWidget(transferBox);
     layout->addStretch();
-    return page;
+    page->setObjectName("settingsScrollBody");
+    scrollArea->setWidget(page);
+    page->setAutoFillBackground(false);
+    scrollArea->viewport()->setAutoFillBackground(false);
+    return scrollArea;
 }
 
 QWidget* SettingsDialog::createIntegrationsTab() {
-    auto* page = new QWidget(this);
+    auto* scrollArea = new QScrollArea(this);
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scrollArea->setObjectName("settingsScroll");
+    scrollArea->viewport()->setObjectName("settingsViewport");
+
+    auto* page = new QWidget(scrollArea);
+    page->setMaximumWidth(920);
     auto* layout = new QVBoxLayout(page);
     layout->setSpacing(12);
 
-    auto* profileBox = new QGroupBox("Профиль слушателя (отображается в шапке плеера и транслируется в Discord RPC)", page);
+    auto* profileBox = new QGroupBox(tr("Профиль слушателя"), page);
     auto* profileLayout = new QHBoxLayout(profileBox);
     profileLayout->setSpacing(16);
 
@@ -942,24 +1304,31 @@ QWidget* SettingsDialog::createIntegrationsTab() {
         createCircularAvatarPixmap(m_settings->userAvatarPath, 68, m_settings->accentColor)
     );
 
-    auto* formGrid = new QGridLayout();
+    auto* profileForm = new QFormLayout;
+    profileForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    profileForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
     m_nicknameEdit = new QLineEdit(m_settings->userNickname, profileBox);
-    m_nicknameEdit->setPlaceholderText("Ваш никнейм (например, CyberListener)");
+    m_nicknameEdit->setPlaceholderText(tr("Ваш никнейм (например, CyberListener)"));
 
     m_statusTextEdit = new QLineEdit(m_settings->userStatusText, profileBox);
-    m_statusTextEdit->setPlaceholderText("Ваша подпись / статус для Discord Rich Presence...");
+    m_statusTextEdit->setPlaceholderText(tr("Ваша подпись / статус для Discord Rich Presence..."));
 
-    auto* btnChooseAvatar = new QPushButton("🖼 Выбрать аватар (Авто-обрезка в круг)...", profileBox);
+    auto* btnChooseAvatar = new QPushButton(tr("Выбрать аватар…"), profileBox);
     btnChooseAvatar->setCursor(Qt::PointingHandCursor);
     connect(btnChooseAvatar, &QPushButton::clicked, this, [this]() {
         QString file = QFileDialog::getOpenFileName(
-            this, "Выберите изображение аватара", "", "Images (*.png *.jpg *.jpeg *.webp)"
+            this, tr("Выберите изображение аватара"), "", "Images (*.png *.jpg *.jpeg *.webp)"
         );
         if (!file.isEmpty()) {
+            const auto image = cropAvatar(this, file, tr("Кадрирование аватара"), tr("Использовать фото"));
+            if (image.isNull()) return;
             QDir().mkpath("config");
-            QString savedCirclePath = "config/user_avatar_circle.png";
-            QPixmap circlePx = createCircularAvatarPixmap(file, 128, m_settings->accentColor);
-            circlePx.save(savedCirclePath, "PNG");
+            const QString savedCirclePath = "config/user_avatar_circle.png";
+            QSaveFile output(savedCirclePath);
+            if (!output.open(QIODevice::WriteOnly) || !image.save(&output, "PNG") || !output.commit()) {
+                ModalPanel::notify(this, tr("Кадрирование аватара"), tr("Не удалось сохранить изображение"));
+                return;
+            }
 
             m_settings->userAvatarPath = savedCirclePath;
             m_avatarPreviewLabel->setPixmap(
@@ -969,7 +1338,7 @@ QWidget* SettingsDialog::createIntegrationsTab() {
         }
     });
 
-    auto* btnSaveProfile = new QPushButton("Применить профиль", profileBox);
+    auto* btnSaveProfile = new QPushButton(tr("Применить профиль"), profileBox);
     btnSaveProfile->setObjectName("accentPrimaryBtn");
     btnSaveProfile->setCursor(Qt::PointingHandCursor);
     connect(btnSaveProfile, &QPushButton::clicked, this, [this]() {
@@ -979,27 +1348,29 @@ QWidget* SettingsDialog::createIntegrationsTab() {
         emit discordConfigChanged(m_settings->discordRpcEnabled, m_settings->discordClientId);
     });
 
-    formGrid->addWidget(new QLabel("Никнейм:", profileBox), 0, 0);
-    formGrid->addWidget(m_nicknameEdit, 0, 1);
-    formGrid->addWidget(new QLabel("Статус / Подпись:", profileBox), 1, 0);
-    formGrid->addWidget(m_statusTextEdit, 1, 1);
-    formGrid->addWidget(btnChooseAvatar, 2, 0);
-    formGrid->addWidget(btnSaveProfile, 2, 1);
+    profileForm->addRow(tr("Никнейм"), m_nicknameEdit);
+    profileForm->addRow(tr("Статус"), m_statusTextEdit);
+    auto* profileActions = new QHBoxLayout;
+    profileActions->addWidget(btnChooseAvatar);
+    profileActions->addWidget(btnSaveProfile);
+    profileActions->addStretch();
+    auto* profileFields = new QVBoxLayout;
+    profileFields->addLayout(profileForm);
+    profileFields->addLayout(profileActions);
 
-    profileLayout->addWidget(m_avatarPreviewLabel);
-    profileLayout->addLayout(formGrid, 1);
+    profileLayout->addWidget(m_avatarPreviewLabel, 0, Qt::AlignTop);
+    profileLayout->addLayout(profileFields, 1);
 
-    auto* discordBox = new QGroupBox("Подключение к Discord Rich Presence", page);
+    auto* discordBox = new QGroupBox(tr("Подключение к Discord Rich Presence"), page);
     auto* discordLayout = new QGridLayout(discordBox);
 
-    m_discordEnableCheck = new QCheckBox("Отображать текущий трек, ваш никнейм и таймер в профиле Discord", discordBox);
+    m_discordEnableCheck = new QCheckBox(tr("Показывать текущий трек в Discord"), discordBox);
     m_discordEnableCheck->setChecked(m_settings->discordRpcEnabled);
 
     m_discordIdEdit = new QLineEdit(m_settings->discordClientId, discordBox);
     m_discordIdEdit->setPlaceholderText("Discord Application Client ID");
 
-    auto* applyDiscordBtn = new QPushButton("Сохранить и перезапустить Discord RPC", discordBox);
-    applyDiscordBtn->setObjectName("accentPrimaryBtn");
+    auto* applyDiscordBtn = new QPushButton(tr("Сохранить и перезапустить Discord RPC"), discordBox);
     connect(applyDiscordBtn, &QPushButton::clicked, this, [this]() {
         m_settings->userNickname = m_nicknameEdit->text().trimmed();
         m_settings->userStatusText = m_statusTextEdit->text().trimmed();
@@ -1010,79 +1381,262 @@ QWidget* SettingsDialog::createIntegrationsTab() {
     });
 
     discordLayout->addWidget(m_discordEnableCheck, 0, 0, 1, 2);
-    discordLayout->addWidget(new QLabel("Application ID:", discordBox), 1, 0);
+    discordLayout->addWidget(new QLabel(tr("ID приложения"), discordBox), 1, 0);
     discordLayout->addWidget(m_discordIdEdit, 1, 1);
-    discordLayout->addWidget(applyDiscordBtn, 2, 0, 1, 2);
+    discordLayout->addWidget(applyDiscordBtn, 2, 1, Qt::AlignLeft);
 
-    auto* trayBox = new QGroupBox("Автозапуск, системный трей Windows 11 и плагины (plugins/)", page);
-    auto* trayLayout = new QVBoxLayout(trayBox);
+    auto* gistBox = new QGroupBox(tr("Синхронизация профиля через GitHub"), page);
+    auto* gistGrid = new QGridLayout(gistBox);
+    gistGrid->setVerticalSpacing(7);
 
-    bool regAutoStart = isWindowsAutoStartEnabled();
-    m_settings->autoStartWindows = regAutoStart;
-    m_autoStartCheck = new QCheckBox("Запускать Melodia при старте Windows", trayBox);
-    m_autoStartCheck->setChecked(regAutoStart);
-    connect(m_autoStartCheck, &QCheckBox::toggled, this, [this](bool v) {
-        m_settings->autoStartWindows = v;
-        setWindowsAutoStartEnabled(v);
+    auto* btnUploadGist = new QPushButton(tr("Создать копию"), gistBox);
+    btnUploadGist->setObjectName("accentPrimaryBtn");
+    btnUploadGist->setCursor(Qt::PointingHandCursor);
+
+    auto* btnDownloadGist = new QPushButton(tr("Восстановить копию"), gistBox);
+    btnDownloadGist->setCursor(Qt::PointingHandCursor);
+
+    m_cloudSyncStatusLabel = new QLabel(
+        tr("Резервная копия оформления, плейлистов и истории в GitHub Gist."),
+        gistBox
+    );
+    m_cloudSyncStatusLabel->setObjectName("modalHintLabel");
+    m_cloudSyncStatusLabel->setWordWrap(true);
+
+    const auto requestAccess = [this](const QString& idPrompt, bool requireId) {
+        return ModalPanel::credentials(this, "GitHub Cloud", tr("Токен GitHub с правом gist"),
+            idPrompt, m_settings->githubToken, m_settings->githubGistId, requireId);
+    };
+    connect(btnUploadGist, &QPushButton::clicked, this, [this, requestAccess] {
+        const auto access = requestAccess(tr("ID резервной копии Gist (пусто для создания новой)"), false);
+        if (!access) return;
+        m_cloudSyncStatusLabel->setText(tr("Отправка профиля в GitHub Gist…"));
+        emit gistUploadRequested(access->first, access->second);
     });
-
-    m_closeToTrayCheck = new QCheckBox("Сворачивать Melodia в системный трей при нажатии на кнопку закрытия", trayBox);
-    m_closeToTrayCheck->setChecked(m_settings->closeToTray);
-    connect(m_closeToTrayCheck, &QCheckBox::toggled, this, [this](bool v) { m_settings->closeToTray = v; });
-
-    m_trayNotifyCheck = new QCheckBox("Показывать системные уведомления при переключении трека", trayBox);
-    m_trayNotifyCheck->setChecked(m_settings->trayNotifications);
-    connect(m_trayNotifyCheck, &QCheckBox::toggled, this, [this](bool v) { m_settings->trayNotifications = v; });
-
-    auto* pluginRow = new QHBoxLayout();
-    auto* pluginHint = new QLabel("Папка плагинов: plugins/*.py (безопасная изоляция ошибок)", trayBox);
-    auto* btnReloadPlugins = new QPushButton("Перезагрузить плагины", trayBox);
-    btnReloadPlugins->setCursor(Qt::PointingHandCursor);
-    connect(btnReloadPlugins, &QPushButton::clicked, this, &SettingsDialog::reloadPluginsRequested);
-    pluginRow->addWidget(pluginHint, 1);
-    pluginRow->addWidget(btnReloadPlugins);
-
-    trayLayout->addWidget(m_autoStartCheck);
-    trayLayout->addWidget(m_closeToTrayCheck);
-    trayLayout->addWidget(m_trayNotifyCheck);
-    trayLayout->addLayout(pluginRow);
+    connect(btnDownloadGist, &QPushButton::clicked, this, [this, requestAccess] {
+        const auto access = requestAccess(tr("ID резервной копии Gist"), true);
+        if (!access) return;
+        m_cloudSyncStatusLabel->setText(tr("Загрузка профиля из GitHub Gist…"));
+        emit gistDownloadRequested(access->first, access->second);
+    });
+    auto* btnCheckGithub = new QPushButton(tr("Проверить GitHub"), gistBox);
+    btnCheckGithub->setCursor(Qt::PointingHandCursor);
+    connect(btnCheckGithub, &QPushButton::clicked, this, [this, requestAccess] {
+        const auto access = requestAccess({}, false);
+        if (!access) return;
+        m_cloudSyncStatusLabel->setText(tr("Проверка соединения с GitHub…"));
+        emit githubCheckRequested(access->first);
+    });
+    auto* gistActions = new QHBoxLayout;
+    gistActions->addWidget(btnUploadGist);
+    gistActions->addWidget(btnDownloadGist);
+    gistActions->addWidget(btnCheckGithub);
+    gistActions->addStretch();
+    gistGrid->addWidget(m_cloudSyncStatusLabel, 0, 0);
+    gistGrid->addLayout(gistActions, 1, 0);
 
     layout->addWidget(profileBox);
+    layout->addWidget(gistBox);
     layout->addWidget(discordBox);
-    layout->addWidget(trayBox);
     layout->addStretch();
+    page->setObjectName("settingsScrollBody");
+    scrollArea->setWidget(page);
+    page->setAutoFillBackground(false);
+    scrollArea->viewport()->setAutoFillBackground(false);
+    return scrollArea;
+}
+
+QWidget* SettingsDialog::createPluginsTab() {
+    auto* page = new QWidget(this);
+    auto* layout = new QVBoxLayout(page);
+    layout->setSpacing(10);
+
+    auto* headerLbl = new QLabel(tr("Управляйте Python-плагинами без перезапуска Melodia."), page);
+    headerLbl->setObjectName("modalHintLabel");
+    headerLbl->setWordWrap(true);
+
+    auto* scrollArea = new QScrollArea(page);
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    scrollArea->setObjectName("settingsScroll");
+    scrollArea->viewport()->setObjectName("settingsViewport");
+
+    page->setObjectName("settingsScrollBody");
+    page->setMaximumWidth(920);
+    scrollArea->viewport()->setAutoFillBackground(false);
+    m_pluginsListContainer = new QWidget(scrollArea);
+    m_pluginsListContainer->setObjectName("settingsScrollBody");
+    m_pluginsListContainer->setAutoFillBackground(false);
+    auto* listVBox = new QVBoxLayout(m_pluginsListContainer);
+    listVBox->setContentsMargins(2, 2, 2, 2);
+    listVBox->setSpacing(8);
+    scrollArea->setWidget(m_pluginsListContainer);
+
+    populatePluginsContainer();
+
+    auto* btnRow = new QHBoxLayout();
+    auto* btnOpenFolder = new QPushButton(tr("Открыть папку плагинов"), page);
+    btnOpenFolder->setCursor(Qt::PointingHandCursor);
+    connect(btnOpenFolder, &QPushButton::clicked, this, []() {
+        QDir().mkpath("plugins");
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QDir("plugins").absolutePath()));
+    });
+
+    auto* btnReload = new QPushButton(tr("Перезагрузить плагины"), page);
+    btnReload->setCursor(Qt::PointingHandCursor);
+    connect(btnReload, &QPushButton::clicked, this, [this]() {
+        emit reloadPluginsRequested();
+        populatePluginsContainer();
+    });
+
+    btnRow->addWidget(btnOpenFolder);
+    btnRow->addWidget(btnReload);
+    btnRow->addStretch();
+
+    layout->addWidget(headerLbl);
+    layout->addLayout(btnRow);
+    layout->addWidget(scrollArea, 1);
     return page;
+}
+
+void SettingsDialog::populatePluginsContainer() {
+    if (!m_pluginsListContainer || !m_pluginsListContainer->layout()) return;
+    QLayout* lay = m_pluginsListContainer->layout();
+    while (QLayoutItem* item = lay->takeAt(0)) {
+        if (QWidget* w = item->widget()) w->deleteLater();
+        delete item;
+    }
+
+    QDir().mkpath("plugins");
+    QDir pluginDir("plugins");
+    QStringList pyFiles = pluginDir.entryList({"*.py"}, QDir::Files, QDir::Name);
+
+    int addedCount = 0;
+    for (const QString& fname : pyFiles) {
+        if (fname.startsWith("_")) continue;
+        QString modName = fname.left(fname.length() - 3);
+        bool isEnabled = !m_settings->disabledPlugins.contains(modName, Qt::CaseInsensitive);
+
+        auto* card = new QWidget(m_pluginsListContainer);
+        card->setObjectName("settingsPluginRow");
+        auto* row = new QHBoxLayout(card);
+        row->setContentsMargins(12, 8, 12, 8);
+
+        auto* infoCol = new QVBoxLayout();
+        auto* nameLbl = new QLabel(modName, card);
+        nameLbl->setObjectName("settingsPluginName");
+        nameLbl->setToolTip(fname);
+        auto* descLbl = new QLabel(
+            isEnabled
+                ? tr("Обрабатывает события воспроизведения")
+                : tr("Отключён при запуске"),
+            card
+        );
+        descLbl->setObjectName("modalHintLabel");
+        infoCol->addWidget(nameLbl);
+        infoCol->addWidget(descLbl);
+
+        auto* toggleChk = new QCheckBox(isEnabled ? tr("Вкл") : tr("Выкл"), card);
+        toggleChk->setChecked(isEnabled);
+        toggleChk->setAccessibleName(modName);
+        toggleChk->setCursor(Qt::PointingHandCursor);
+
+        connect(toggleChk, &QCheckBox::toggled, this, [this, modName, toggleChk, descLbl](bool checked) {
+            toggleChk->setText(checked ? tr("Вкл") : tr("Выкл"));
+            if (checked) {
+                m_settings->disabledPlugins.removeAll(modName);
+                descLbl->setText(tr("Обрабатывает события воспроизведения"));
+            } else {
+                if (!m_settings->disabledPlugins.contains(modName)) {
+                    m_settings->disabledPlugins.append(modName);
+                }
+                descLbl->setText(tr("Отключён при запуске"));
+            }
+            emit pluginToggled(modName, checked);
+        });
+
+        row->addLayout(infoCol, 1);
+        row->addWidget(toggleChk);
+        lay->addWidget(card);
+        addedCount++;
+    }
+
+    if (addedCount == 0) {
+        auto* emptyLbl = new QLabel(tr("В папке plugins/ пока нет пользовательских .py файлов."), m_pluginsListContainer);
+        emptyLbl->setObjectName("modalHintLabel");
+        lay->addWidget(emptyLbl);
+    }
+
+    if (auto* vBox = qobject_cast<QVBoxLayout*>(lay)) {
+        vBox->addStretch();
+    }
+}
+
+void SettingsDialog::setCloudSyncStatusText(const QString& status, const QString& updatedGistId) {
+    if (m_cloudSyncStatusLabel) {
+        m_cloudSyncStatusLabel->setText(status);
+    }
+    if (!updatedGistId.isEmpty()) m_settings->githubGistId = updatedGistId;
 }
 
 void SettingsDialog::setAuthStatusText(const QString& status) {
     if (m_authStatusLabel) {
         m_authStatusLabel->setText(status);
+        m_authStatusLabel->setVisible(!status.isEmpty());
     }
 }
 
-void SettingsDialog::showEvent(QShowEvent* event) {
-    QDialog::showEvent(event);
-    if (!m_card || !m_cardOpacity) return;
+void SettingsDialog::syncResolutionComboFromSettings() {
+    if (!m_resolutionCombo) return;
+    m_resolutionCombo->blockSignals(true);
+    while (m_resolutionCombo->count() > 5) {
+        m_resolutionCombo->removeItem(m_resolutionCombo->count() - 1);
+    }
+    int matchedResIdx = -1;
+    for (int i = 0; i < m_resolutionCombo->count(); ++i) {
+        QSize sz = m_resolutionCombo->itemData(i).toSize();
+        if (sz.width() == m_settings->windowWidth && sz.height() == m_settings->windowHeight) {
+            matchedResIdx = i;
+            break;
+        }
+    }
+    if (matchedResIdx < 0) {
+        m_resolutionCombo->addItem(
+            tr("%1 × %2 (Пользовательский)").arg(m_settings->windowWidth).arg(m_settings->windowHeight),
+            QSize(m_settings->windowWidth, m_settings->windowHeight)
+        );
+        matchedResIdx = m_resolutionCombo->count() - 1;
+    }
+    m_resolutionCombo->setCurrentIndex(matchedResIdx);
+    m_resolutionCombo->blockSignals(false);
+}
 
-    auto* group = new QParallelAnimationGroup(this);
+void SettingsDialog::setSoloistStatus(const QString& status, bool hasKey, bool busy, bool authorized) {
+    m_soloistStatus->setText(status);
+    m_soloistStatus->setProperty("authorized", authorized);
+    m_soloistStatus->style()->unpolish(m_soloistStatus);
+    m_soloistStatus->style()->polish(m_soloistStatus);
+    m_soloistRemove->setVisible(hasKey);
+    m_soloistRemove->setEnabled(!busy);
+    m_soloistConnect->setEnabled(!busy);
+    m_soloistConnect->setText(hasKey ? tr("Управление ключом") : tr("Подключить"));
+}
 
-    auto* fade = new QPropertyAnimation(m_cardOpacity, "opacity", group);
-    fade->setDuration(240);
-    fade->setStartValue(0.0);
-    fade->setEndValue(1.0);
-    fade->setEasingCurve(QEasingCurve::OutCubic);
-
-    QRect endGeom = m_card->geometry();
-    QRect startGeom = endGeom.translated(0, 18);
-    auto* slide = new QPropertyAnimation(m_card, "geometry", group);
-    slide->setDuration(260);
-    slide->setStartValue(startGeom);
-    slide->setEndValue(endGeom);
-    slide->setEasingCurve(QEasingCurve::OutCubic);
-
-    group->addAnimation(fade);
-    group->addAnimation(slide);
-    group->start(QAbstractAnimation::DeleteWhenStopped);
+bool SettingsDialog::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::Wheel && qobject_cast<QSlider*>(watched)) {
+        QWidget* p = qobject_cast<QWidget*>(watched)->parentWidget();
+        while (p) {
+            if (auto* sa = qobject_cast<QAbstractScrollArea*>(p)) {
+                if (sa->viewport()) {
+                    QCoreApplication::sendEvent(sa->viewport(), event);
+                }
+                return true;
+            }
+            p = p->parentWidget();
+        }
+        return true;
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void SettingsDialog::animateClose() {
@@ -1094,45 +1648,5 @@ void SettingsDialog::animateClose() {
         m_appearanceDebounceTimer->stop();
         emit appearanceChanged();
     }
-
-    if (m_closingAnimated || !m_card || !m_cardOpacity) {
-        accept();
-        return;
-    }
-    m_closingAnimated = true;
-
-    auto* group = new QParallelAnimationGroup(this);
-
-    auto* fade = new QPropertyAnimation(m_cardOpacity, "opacity", group);
-    fade->setDuration(180);
-    fade->setStartValue(m_cardOpacity->opacity());
-    fade->setEndValue(0.0);
-    fade->setEasingCurve(QEasingCurve::InCubic);
-
-    QRect startGeom = m_card->geometry();
-    QRect endGeom = startGeom.translated(0, 14);
-    auto* slide = new QPropertyAnimation(m_card, "geometry", group);
-    slide->setDuration(180);
-    slide->setStartValue(startGeom);
-    slide->setEndValue(endGeom);
-    slide->setEasingCurve(QEasingCurve::InCubic);
-
-    group->addAnimation(fade);
-    group->addAnimation(slide);
-    connect(group, &QParallelAnimationGroup::finished, this, &QDialog::accept);
-    group->start(QAbstractAnimation::DeleteWhenStopped);
-}
-
-void SettingsDialog::mousePressEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton) {
-        m_dragPos = event->globalPosition().toPoint() - frameGeometry().topLeft();
-        event->accept();
-    }
-}
-
-void SettingsDialog::mouseMoveEvent(QMouseEvent* event) {
-    if (event->buttons() & Qt::LeftButton) {
-        move(event->globalPosition().toPoint() - m_dragPos);
-        event->accept();
-    }
+    emit closeSettingsRequested();
 }

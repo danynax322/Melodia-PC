@@ -1,0 +1,8 @@
+{
+  "id": "listening_history",
+  "name": "История прослушивания",
+  "version": "1.1.0",
+  "type": "extension",
+  "entry": "../listening_history_plugin.py",
+  "description": "Записывает историю прослушанных треков в config/listening_history.log"
+}

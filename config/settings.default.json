@@ -1,10 +1,10 @@
 {
     "appearance": {
-        "preset_name": "Сакура",
+        "preset_name": "Монохром",
         "theme": "themes/cyberpunk_neon.qss",
-        "bg_color": "#1a1326",
-        "text_color": "#f3eaff",
-        "accent_color": "#ff8fb1",
+        "bg_color": "#000000",
+        "text_color": "#ffffff",
+        "accent_color": "#ffffff",
         "panel_opacity": 72,
         "panel_radius": 14,
         "font_family": "Segoe UI",
@@ -15,8 +15,12 @@
         "border_opacity": 28,
         "font_size_mode": 1,
         "transparent_window_bg": false,
-        "window_width": 1372,
-        "window_height": 757
+        "window_width": 1280,
+        "window_height": 720,
+        "show_playlist_covers": true,
+        "startup_tab": "Home",
+        "last_active_tab": "Home",
+        "dropdown_opacity": 92
     },
     "audio_engine": {
         "backend": "WASAPI_x64",
@@ -53,6 +57,10 @@
         "discord_client_id": "1219384756102938475",
         "close_to_tray": true,
         "tray_notifications": true,
-        "auto_start_windows": false
+        "auto_start_system": false,
+        "download_folder": "",
+        "github_token": "",
+        "github_gist_id": "",
+        "disabled_plugins": []
     }
 }

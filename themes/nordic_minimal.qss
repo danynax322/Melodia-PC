@@ -65,3 +65,5 @@ QMenu::item:selected {
     color: #2e3440;
     font-weight: bold;
 }
+
+QPushButton:focus, QToolButton:focus, QPushButton#mergeLibraryToggleBtn:focus, QToolButton#edgeBarBtn:focus, QToolButton#edgeBarBtn:pressed, QPushButton#mergeLibraryToggleBtn:pressed { outline: none; border: 1px solid transparent; }

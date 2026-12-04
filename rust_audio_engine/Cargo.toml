@@ -5,7 +5,16 @@ edition = "2021"
 
 [lib]
 name = "rust_audio_engine"
-crate-type = ["staticlib", "cdylib"]
+crate-type = ["staticlib"]
+
+[profile.release]
+debug = false
+strip = "symbols"
+opt-level = 3
+codegen-units = 1
+
+[profile.dev]
+debug = false
 
 [dependencies]
 rodio = { version = "0.19", features = ["symphonia-all"] }

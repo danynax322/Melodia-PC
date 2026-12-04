@@ -1,0 +1,83 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base-config",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_CXX_STANDARD": "20",
+        "CMAKE_CXX_STANDARD_REQUIRED": "ON",
+        "CMAKE_AUTOMOC": "ON",
+        "CMAKE_AUTORCC": "ON",
+        "CMAKE_AUTOUIC": "ON",
+        "MELODIA_USE_CORROSION": "OFF"
+      }
+    },
+    {
+      "name": "windows-msvc",
+      "displayName": "Windows 10/11 x64 (MSVC + Installed Qt6)",
+      "inherits": "base-config",
+      "binaryDir": "${sourceDir}/build/windows-msvc",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "fedora-gcc",
+      "displayName": "Fedora KDE x86_64 (GCC + System Qt6)",
+      "inherits": "base-config",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/fedora-gcc",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_PREFIX_PATH": "/usr/lib64/cmake/Qt6"
+      }
+    },
+    {
+      "name": "fedora-gcc-offline",
+      "displayName": "Fedora KDE x86_64 (Strict Offline Build)",
+      "inherits": "fedora-gcc",
+      "cacheVariables": {
+        "FETCHCONTENT_FULLY_DISCONNECTED": "ON",
+        "MELODIA_OFFLINE_BUILD": "ON"
+      }
+    },
+    {
+      "name": "windows-msvc-offline",
+      "displayName": "Windows 10/11 x64 (Strict Offline Build)",
+      "inherits": "windows-msvc",
+      "cacheVariables": {
+        "FETCHCONTENT_FULLY_DISCONNECTED": "ON",
+        "MELODIA_OFFLINE_BUILD": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "build-windows",
+      "configurePreset": "windows-msvc",
+      "configuration": "Release"
+    },
+    {
+      "name": "build-fedora",
+      "configurePreset": "fedora-gcc",
+      "configuration": "Release"
+    }
+  ]
+}

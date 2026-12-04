@@ -1,0 +1,11 @@
+[profile.dev]
+debug = 0
+incremental = true
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+debug = false
+strip = "symbols"
+opt-level = 3
