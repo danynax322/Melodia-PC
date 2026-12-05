@@ -60,6 +60,19 @@ jobs:
           $dest = Join-Path $env:RUNNER_TEMP MelodiaInstalled
           $install = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -Wait -PassThru
           if ($install.ExitCode) { throw "Setup failed with exit code $($install.ExitCode)" }
+          $requiredFiles = @(
+            'Melodia.exe', 'platforms/qwindows.dll', 'config/settings.default.json',
+            'assets/fonts/OFL-1.1.txt', 'docs/licenses/LGPL-3.0-only.txt',
+            'docs/licenses/qt/sources.txt', 'docs/licenses/rust/sources.tsv', 'python/LICENSE.txt'
+          )
+          foreach ($item in $requiredFiles) {
+            if (!(Test-Path (Join-Path $dest $item) -PathType Leaf)) { throw "Missing installed file $item" }
+          }
+          $unexpected = Get-ChildItem $dest -Recurse -File | Where-Object {
+            $_.Name -match '^(settings\.json|credentials\.json|api_key|profile-avatar\.png|soloist\.exe|recent-listening\.json)$' -or
+            $_.Name -match '^(GoogleSans|mutagen)'
+          }
+          if ($unexpected) { throw 'Unexpected profile or dependency files in the installer' }
           $app = Start-Process (Join-Path $dest Melodia.exe) -ArgumentList '--preview-onboarding' -PassThru
           try {
             $deadline = (Get-Date).AddSeconds(30)
@@ -71,7 +84,13 @@ jobs:
             if (!$app.MainWindowHandle) { throw "Preview window did not appear" }
             Write-Host "Onboarding preview opened: $($app.MainWindowTitle)"
           } finally {
-            if (!$app.HasExited) { $app.Kill() }
+            if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+          }
+          $uninstaller = Get-ChildItem $dest -Filter 'unins*.exe' | Select-Object -First 1
+          if (!$uninstaller) { throw 'Uninstaller is missing' }
+          $uninstall = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($uninstall.ExitCode -or (Test-Path (Join-Path $dest Melodia.exe))) {
+            throw "Uninstall did not remove the application"
           }
       - name: Verify the official Spotify Soloist downloader
         if: ${{ !cancelled() && steps.installer.outcome == 'success' }}

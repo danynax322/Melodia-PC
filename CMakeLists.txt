@@ -256,7 +256,13 @@ if(TARGET Qt6::Test)
     add_executable(test_wave_navigation tests/test_wave_navigation.cpp)
     target_link_libraries(test_wave_navigation PRIVATE melodia_ui Qt6::Test)
     add_test(NAME wave_navigation_contract COMMAND test_wave_navigation)
-    set_tests_properties(wave_navigation_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    if(WIN32)
+        # Match the Windows platform plugin deployed alongside the test executable.
+        set_tests_properties(wave_navigation_contract PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_FORCE_STDERR_LOGGING=1")
+    else()
+        set_tests_properties(wave_navigation_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 endif()
 
 add_custom_target(melodia_runtime_files

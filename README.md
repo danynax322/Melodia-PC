@@ -43,4 +43,4 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./Melodia-1.0.0-Linux-x86_64.AppImage --preview-onboa
 
 ## Статус распространения
 
-Текущая версия исходников — 1.0.0. Сборка предназначена для проверки перед 1.0.0. Spotify предоставляет Soloist отдельной загрузкой со своего сервера. Для публичной публикации остаётся завершить проверку лицензий и уведомлений компонентов пакета и истории ресурсов. [Дорожная карта](ROADMAP.md) · [Условия распространения Soloist](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates)
+Текущая версия исходников — 1.0.0. Открытые проверки выпуска перечислены в дорожной карте. Уведомления о лицензиях и ссылки на исходники зависимостей включаются в пакеты. Spotify предоставляет Soloist отдельной загрузкой со своего сервера. [Дорожная карта](ROADMAP.md) · [Лицензии зависимостей](docs/licenses/README.md) · [Загрузки Soloist](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates)
