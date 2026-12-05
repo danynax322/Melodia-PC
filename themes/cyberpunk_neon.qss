@@ -14,7 +14,8 @@ QToolButton#edgeBarBtn, QToolButton#trackActionBtn {
 }
 QToolButton#edgeBarBtn:hover, QToolButton#edgeBarBtn:checked, QToolButton#trackActionBtn:hover {
     background-color: {{ACCENT_COLOR}};
-    border-color: {{ACCENT_LIGHT}};
+    border: 1px solid transparent;
+    outline: none;
 }
 QToolButton#edgeGearBtn {
     background-color: rgba(0, 242, 254, 30);
@@ -77,7 +78,8 @@ QPushButton:hover {
 QPushButton#serviceTabBtn:checked, QPushButton#mergeLibraryToggleBtn:checked, QPushButton#accentPrimaryBtn {
     background-color: {{ACCENT_COLOR}};
     color: #090b10;
-    border: 1px solid {{ACCENT_LIGHT}};
+    border: 1px solid transparent;
+    outline: none;
     font-weight: 700;
 }
 QListWidget {
@@ -170,3 +172,5 @@ QTabBar::tab:selected {
     color: #090b10;
     font-weight: bold;
 }
+
+QPushButton:focus, QToolButton:focus, QPushButton#mergeLibraryToggleBtn:focus, QToolButton#edgeBarBtn:focus, QToolButton#edgeBarBtn:pressed, QPushButton#mergeLibraryToggleBtn:pressed { outline: none; border: 1px solid transparent; }

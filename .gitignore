@@ -1,32 +1,31 @@
-# Prerequisites
-*.d
+# Сборка CMake / Rust
+build/
+target/
+tools/librespot_diag/target/
+rust_audio_engine/target/
 
-# Compiled Object files
-*.slo
-*.lo
-*.o
-*.obj
+# Кэш и секреты Spotify / librespot (НИКОГДА не коммитить и не архивировать)
+config/librespot_cache/
+**/librespot_cache/
+**/credentials.json
+*token*
+*.secret
+tools/librespot_diag/diag_output.log
+config/.spotify_oauth_cache*
+config/settings.json
+config/cloud_sync_cache*
+config/listening_history.log
+__pycache__/
 
-# Precompiled Headers
-*.gch
-*.pch
+# Локальные результаты диагностики и пользовательские данные
+*.log
+*.AppImage
+assets/covers/cache/
+**/credentials/api_key
+**/.spotify_oauth_cache*
 
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
+# Local Home history and tile images
+/config/recent-listening.json
+/config/home/
 
-# Fortran module files
-*.mod
-*.smod
-
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
-
-# Executables
-*.exe
-*.out
-*.app
+/config/profile-avatar.png

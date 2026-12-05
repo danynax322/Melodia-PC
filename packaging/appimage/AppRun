@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+appdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+preview=false
+for argument in "$@"; do
+    if [[ $argument == --preview-onboarding ]]; then
+        preview=true
+        break
+    fi
+done
+
+if ! $preview; then
+    config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/melodia"
+    cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/melodia"
+    umask 077
+    mkdir -p -- "$config_dir" "$cache_dir/covers"
+    runtime=$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/melodia.XXXXXXXX")
+    trap 'rm -rf -- "$runtime"' EXIT
+
+    assets="$appdir/usr/bin/assets"
+    for directory in docs plugins python_services themes; do
+        ln -s -- "$appdir/usr/bin/$directory" "$runtime/$directory"
+    done
+    ln -s -- "$config_dir" "$runtime/config"
+    if [[ ! -e "$config_dir/settings.default.json" ]]; then
+        cp -n -- "$appdir/usr/bin/config/settings.default.json" "$config_dir/settings.default.json"
+    fi
+    mkdir -p -- "$runtime/assets/covers"
+    for asset in "$assets"/*; do
+        [[ ${asset##*/} == covers ]] || ln -s -- "$asset" "$runtime/assets/"
+    done
+    ln -s -- "$cache_dir/covers" "$runtime/assets/covers/cache"
+
+    export MELODIA_RUNTIME_DIR="$runtime"
+fi
+export PYTHONHOME="$appdir/usr"
+export PYTHONNOUSERSITE=1
+unset PYTHONPATH
+export MELODIA_APPIMAGE_RUNTIME=1
+export MELODIA_HOST_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+"$appdir/usr/bin/Melodia" "$@" &
+child=$!
+trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; exit 143' TERM
+trap 'kill -INT "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; exit 130' INT
+wait "$child"

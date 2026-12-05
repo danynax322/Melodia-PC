@@ -1,0 +1,103 @@
+name: Windows installer
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex/release-1.0.0
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Locate or install Inno Setup
+        shell: pwsh
+        run: |
+          $inno = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6'
+          if (!(Test-Path (Join-Path $inno ISCC.exe))) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          if (!(Test-Path (Join-Path $inno ISCC.exe))) { throw 'ISCC.exe was not found' }
+          $inno >> $env:GITHUB_PATH
+      - name: Build Windows installer
+        id: installer
+        shell: cmd
+        env:
+          MELODIA_WINDOWS_DEFER_TESTS: '1'
+        run: |
+          call build_windows_installer.bat
+      - name: Hash the installer
+        shell: pwsh
+        run: |
+          $setup = Get-Item build/windows-msvc/Melodia-1.0.0-Windows-x64-Setup.exe
+          Get-FileHash $setup.FullName -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $($setup.Name)" } | Set-Content build/windows-msvc/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Melodia-Windows-x64
+          if-no-files-found: error
+          path: |
+            build/windows-msvc/Melodia-1.0.0-Windows-x64-Setup.exe
+            build/windows-msvc/SHA256SUMS.txt
+      - name: Install and launch preview
+        shell: pwsh
+        run: |
+          $setup = Get-Item build/windows-msvc/Melodia-1.0.0-Windows-x64-Setup.exe
+          $dest = Join-Path $env:RUNNER_TEMP MelodiaInstalled
+          $install = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -Wait -PassThru
+          if ($install.ExitCode) { throw "Setup failed with exit code $($install.ExitCode)" }
+          $requiredFiles = @(
+            'Melodia.exe', 'platforms/qwindows.dll', 'config/settings.default.json',
+            'assets/fonts/OFL-1.1.txt', 'docs/licenses/LGPL-3.0-only.txt',
+            'docs/licenses/qt/sources.txt', 'docs/licenses/rust/sources.tsv', 'python/LICENSE.txt'
+          )
+          foreach ($item in $requiredFiles) {
+            if (!(Test-Path (Join-Path $dest $item) -PathType Leaf)) { throw "Missing installed file $item" }
+          }
+          $unexpected = Get-ChildItem $dest -Recurse -File | Where-Object {
+            $_.Name -match '^(settings\.json|credentials\.json|api_key|profile-avatar\.png|soloist\.exe|recent-listening\.json)$' -or
+            $_.Name -match '^(GoogleSans|mutagen)'
+          }
+          if ($unexpected) { throw 'Unexpected profile or dependency files in the installer' }
+          $app = Start-Process (Join-Path $dest Melodia.exe) -ArgumentList '--preview-onboarding' -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 250
+              $app.Refresh()
+              if ($app.HasExited) { throw "Preview exited with code $($app.ExitCode)" }
+            } until ($app.MainWindowHandle -ne 0 -or (Get-Date) -ge $deadline)
+            if (!$app.MainWindowHandle) { throw "Preview window did not appear" }
+            Write-Host "Onboarding preview opened: $($app.MainWindowTitle)"
+          } finally {
+            if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+          }
+          $uninstaller = Get-ChildItem $dest -Filter 'unins*.exe' | Select-Object -First 1
+          if (!$uninstaller) { throw 'Uninstaller is missing' }
+          $uninstall = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($uninstall.ExitCode -or (Test-Path (Join-Path $dest Melodia.exe))) {
+            throw "Uninstall did not remove the application"
+          }
+      - name: Verify the official Spotify Soloist downloader
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        shell: pwsh
+        env:
+          MELODIA_TEST_DOWNLOAD_SOLOIST: '1'
+          MELODIA_TEST_PYTHON: python
+        run: |
+          $env:PYTHONPATH = Join-Path $PWD python_services
+          ctest --test-dir build/windows-msvc -C Release -R spotify_soloist_session_contract --timeout 390 --output-on-failure
+      - name: Run native contract tests
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          ctest --test-dir build/windows-msvc -C Release -E '^wave_navigation_contract$' --timeout 90 --output-on-failure
+      - name: Run the GUI navigation contract
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          ctest --test-dir build/windows-msvc -C Release -R '^wave_navigation_contract$' --timeout 120 --verbose
