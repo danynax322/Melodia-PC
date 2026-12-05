@@ -24,12 +24,14 @@ GitHub Cloud сохраняет профиль и медиатеку в отде
 
 ## Установка
 
-На Fedora разрешите запуск AppImage и откройте файл. На Windows x64 установщик Inno Setup устанавливает приложение для текущего пользователя.
+На Fedora разрешите запуск AppImage и откройте файл.
 
 ```bash
 chmod +x Melodia-1.0.0-Linux-x86_64.AppImage
 ./Melodia-1.0.0-Linux-x86_64.AppImage
 ```
+
+На Windows x64 откройте `Melodia-1.0.0-Windows-x64-Setup.exe`. Установка выполняется для текущего пользователя. Сверьте SHA-256 скачанного файла с `SHA256SUMS.txt`. На Fedora хеш показывает `sha256sum`, в PowerShell — `Get-FileHash`.
 
 ## Предпросмотр первоначальной настройки
 
